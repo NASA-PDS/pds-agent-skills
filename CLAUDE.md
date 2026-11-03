@@ -123,11 +123,12 @@ Security vulnerability workflow automation for NASA PDS (SonarCloud + Dependabot
 - Assesses exploitability: is the vulnerable code path reachable?
 - Groups identical CVEs across multiple repos for bulk triage efficiency
 - Reports per alert whether a fix PR is open, whether it is current with the default branch, and whether its checks pass
+- Compares each alert with the issues in `NASA-PDS/outlaw-tracker` so existing tracking is linked, not duplicated
 - Recommends action: fix, tolerable_risk, inaccurate, no_bandwidth
 - Creates GitHub issues in `NASA-PDS/outlaw-tracker` for confirmed HIGH/CRITICAL vulnerabilities
 - Generates updated JSON with `triage` fields populated
 - Tracks token usage in metrics
-- Helper scripts: `scripts/check-fix-prs.mjs`, `scripts/dismiss-alerts.mjs`
+- Helper scripts: `scripts/check-fix-prs.mjs`, `scripts/check-tracked-issues.mjs`, `scripts/dismiss-alerts.mjs`
 
 **Note:** Additional experimental/deprecated skills may be found in `backup/` directory.
 

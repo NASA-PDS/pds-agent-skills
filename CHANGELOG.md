@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **dependabot-alerts-triaging** now compares every alert with the issues in `NASA-PDS/outlaw-tracker` (new Step 1c and `scripts/check-tracked-issues.mjs`)
+  - Matches by the alert URL in the issue body, CVE or GHSA id, and package name in the title, each together with the repository; repository names are matched by shorter forms (`wds` for `wds-react-legacy`), since issue titles are not consistent
+  - Reports `tracked`, `tracked-closed` (alert still open after the issue was closed, so a possible recurrence or incomplete fix), `possible`, or `none`, with a confidence level and a flag when the issue was opened before the alert existed
+  - Lists open tracker issues that no open alert points to, as candidates to update or close
+  - The alert display now has a TRACKING block, and issue creation links to or reopens an existing issue instead of filing a duplicate
 - **dependabot-alerts-triaging** now reports fix-PR status for every alert (new Step 1b and `scripts/check-fix-prs.mjs`)
   - Finds the open PR that fixes each alert using GitHub's alert-to-PR link, with a branch-name match marked `probable` when there is no link
   - Reports whether the PR is current with the repository's default branch (commits behind, from the compare API) and whether its checks pass, naming any failing checks
