@@ -34,7 +34,7 @@
  *
  * Security:
  *   - Token sourced from environment / gh CLI only, never logged
- *   - Only three mutations are allowlisted: addComment, closeIssue (COMPLETED),
+ *   - Only three mutations are allowlisted: addComment, closeIssue (COMPLETED or NOT_PLANNED),
  *     setIssueFieldValue. The transport throws on any other mutation.
  */
 
@@ -100,8 +100,8 @@ export function assertAllowedMutation(text, variables = {}) {
   if (calls.length !== 1 || !ALLOWED_MUTATIONS.has(calls[0])) {
     throw new DisallowedMutationError(`Mutation not allowlisted: ${calls.join(',') || t.slice(0, 60)}`);
   }
-  if (calls[0] === 'closeIssue' && variables?.input?.stateReason !== 'COMPLETED') {
-    throw new DisallowedMutationError('closeIssue is only allowed with stateReason COMPLETED');
+  if (calls[0] === 'closeIssue' && !['COMPLETED', 'NOT_PLANNED'].includes(variables?.input?.stateReason)) {
+    throw new DisallowedMutationError('closeIssue is only allowed with stateReason COMPLETED or NOT_PLANNED');
   }
   return calls[0];
 }
@@ -167,6 +167,9 @@ export function validateDecisions(file, { allowNonSprintEnd = false } = {}) {
         if (!m) err('commentBody must start with "📆 MM/YYYY status:"');
         else if (m[1] !== month) err(`commentBody month ${m[1]} does not match statusMonth ${month}`);
       }
+    }
+    if (d.closeReason != null && !['COMPLETED', 'NOT_PLANNED'].includes(d.closeReason)) {
+      err('closeReason must be COMPLETED or NOT_PLANNED');
     }
     if (d.action === 'comment+retarget') {
       if (!d.newTargetDate) err('newTargetDate is required for comment+retarget');
@@ -271,6 +274,13 @@ export function planActions(file, live, { apply = false, only = null } = {}) {
     } else if (d.newStartDate || d.newTargetDate) {
       entry.notes.push(`dates ignored for action ${d.action}`);
     }
+    if (d.action === 'set-dates') {
+      // Statusing-window rule: a theme whose Start date is on or before today needs a status comment too.
+      const startAfter = d.newStartDate || state.start;
+      if (startAfter && startAfter <= new Date().toISOString().slice(0, 10)) {
+        entry.notes.push(`WARNING: Start date ${startAfter} is on or before today, so this theme is in the current statusing window and also needs a status comment (use comment+retarget)`);
+      }
+    }
 
     if (COMMENT_ACTIONS.has(d.action)) {
       const dup = state.comments?.find((c) => c.body.trim().startsWith(prefix));
@@ -279,7 +289,7 @@ export function planActions(file, live, { apply = false, only = null } = {}) {
     }
     if (d.action === 'comment+close') {
       if (state.state === 'CLOSED') entry.notes.push('close skipped: issue already closed');
-      else entry.steps.push({ type: 'close' });
+      else entry.steps.push({ type: 'close', reason: d.closeReason || 'COMPLETED' });
     }
     entry.issueId = state.id;
     for (const e of entry.errors) errors.push(`${d.theme}: ${e}`);
@@ -299,7 +309,7 @@ export function formatPlan(plan) {
     for (const s of t.steps) {
       if (s.type === 'setDates') for (const c of s.changes) out.push(`  would set ${c.name}: ${c.before ?? 'unset'} -> ${c.after}`);
       if (s.type === 'comment') out.push('  would post comment:', ...s.body.split('\n').map((l) => `    | ${l}`));
-      if (s.type === 'close') out.push('  would close issue (COMPLETED)');
+      if (s.type === 'close') out.push(`  would close issue (${s.reason || 'COMPLETED'})`);
     }
     if (!t.steps.length && !t.errors.length) out.push('  (no writes)');
   }
@@ -351,8 +361,9 @@ export async function applyPlan(plan, transport, { logPath = null } = {}) {
           const url = res?.data?.addComment?.commentEdge?.node?.url ?? null;
           record({ ...base, ok: true, url, body: step.body });
         } else if (step.type === 'close') {
-          await transport.mutate(CLOSE_ISSUE, { input: { issueId: t.issueId, stateReason: 'COMPLETED' } });
-          record({ ...base, ok: true, before: { state: t.live.state }, after: { state: 'CLOSED', stateReason: 'COMPLETED' } });
+          const reason = step.reason || 'COMPLETED';
+          await transport.mutate(CLOSE_ISSUE, { input: { issueId: t.issueId, stateReason: reason } });
+          record({ ...base, ok: true, before: { state: t.live.state }, after: { state: 'CLOSED', stateReason: reason } });
         }
       } catch (err) {
         record({ ...base, ok: false, error: String(err.message || err) });

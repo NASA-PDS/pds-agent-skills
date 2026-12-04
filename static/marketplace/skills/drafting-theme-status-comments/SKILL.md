@@ -12,7 +12,14 @@ Turns the verdicts from `analyzing-theme-schedule` into ready-to-review comment 
 - `decisions.json` from `walking-through-theme-reviews` (preferred: it holds the user's decisions, new dates, and Why/Impact answers), or `theme-verdicts-*.json` from `analyzing-theme-schedule` when drafting without a walkthrough
 - The collector JSON it was based on
 
-When `decisions.json` is present, draft exactly what the user decided. Fill each decision's `commentBody` from the templates and the user's `why` and `impact`, keep `approved: false`, and write the file back. Do not change a decision's action or dates.
+When `decisions.json` is present, draft exactly what the user decided. Fill each decision's `commentBody` from the templates and the user's `why`, `impact` and `statusText`, keep `approved: false`, and write the file back. Do not change a decision's action or dates. A helper does this deterministically:
+
+```bash
+cd <skill-directory>
+node scripts/build-comments.mjs <decisions.json> --style full   # or --style short
+```
+
+`--style full` uses the Why/Impact template; `--style short` writes one or two sentences. A delay with no `why` or `impact` gets a `[HUMAN: ...]` placeholder, which blocks posting. Show the user the resulting comment text for every theme before moving to `posting-theme-status-comments`.
 
 ## Execution Steps
 

@@ -31,6 +31,17 @@ Ask for the verdicts file and an output directory. Build the queue in this order
 
 Tell the user the count per group and that the `complete` and `on-schedule` themes come at the end as two quick batch confirmations. If `<OUTPUT_DIR>/decisions.json` already exists, offer to resume where it left off (skip themes that already have a decision).
 
+### Step 1b: Refresh live state
+
+The collector snapshot goes stale while a review is under way (themes get closed, Target dates move, status comments get posted). Before the walkthrough, and again before each card, re-check live state:
+
+```bash
+cd <skill-directory>
+node scripts/refresh-theme-state.mjs <collector.json> --verdicts "$OUTPUT_DIR/verdicts"
+```
+
+Each entry has `changes` listing differences from the snapshot. Drop themes that are now closed, and tell the user ("#1026 was closed a few minutes ago, so I skipped it"). If a Target date moved or a new status comment appeared, say so on the card.
+
 ### Step 2: Present one theme at a time
 
 Show a short card, then ask for the decision. Never show more than one theme per message. Keep the card to what a person needs to decide:
@@ -42,12 +53,17 @@ Assignee: @login   Start 2026-09-18   Target 2026-11-19 (15 days past)   Done 6/
 Why this verdict: <2-4 evidence bullets, each with a link>
 Open work: <each open sub-issue: link, assignee, days since update, project status, PR class + link>
 Prior status: <last 📆 comment, date, and a link>
+Possible diversion: <high-severity or other issues the assignee closed since Start, with links; from assignee-activity.json>
 Closeness: <one sentence>
 Suggested: new Target 2026-12-10 (+1 sprint) because <one line>
 Questions only you can answer: <the verdict's humanQuestions, numbered>
 ```
 
 Include direct links so the user can open anything. Do not pad the card with narrative.
+
+**Every question must be self-contained.** The question dialog may be all the user sees, so put the full theme URL (and the URLs of the open sub-issues or PRs the question is about) inside each AskUserQuestion question text, not only in the card above it.
+
+When asking "Why was the task delayed?", offer the likely cause from the "Possible diversion" data as the first option (for example "Higher-priority work took precedence: <link to the high-severity issue>"), and let the user pick it or describe another.
 
 ### Step 3: Ask for the decision
 
@@ -58,6 +74,10 @@ Use AskUserQuestion with numbered questions and numbered options. Offer these op
 | overdue, at-risk | 1a In work on schedule (no change). 1b Delayed to the suggested Target date. 1c Delayed to a different date (user gives it). 1d Skip for now. |
 | needs-dates | 1a Set the suggested Start and Target dates. 1b Set different dates. 1c Skip for now. |
 | needs-human | 1a Status as in work on schedule. 1b Delayed (user gives date). 1c Needs sub-issues first (note it, no comment). 1d Skip for now. |
+
+Also offer these when they fit: **re-baseline** a not-started theme (new Start and Target dates, with a comment that work has not started); **descope** (record a manual follow-up to move the open sub-issues to other themes, then comment on schedule or delayed as the user decides); **close as won't fix** (action `comment+close` with `closeReason: "NOT_PLANNED"`, for example after a meeting decision); and **create a sub-issue** (a `followUps` entry, performed later with the creating-pds-issues skill and the user's approval).
+
+**Statusing-window rule.** When dates are set or changed so that the theme's Start date is on or before today, it falls in the current statusing window and needs a status comment too. A Start date in the future needs none. For `needs-dates` themes, ask for the new dates first, then confirm the comment wording if the window rule applies.
 
 A new Target date must be a sprint end date. Check with `analyzing-theme-schedule/scripts/sprint-info.mjs --new-target`, and tell the user the number of sprints delayed.
 
@@ -90,6 +110,8 @@ After every answer, update `<OUTPUT_DIR>/decisions.json` so the session can be r
 ```
 
 Actions: `comment` (on schedule), `comment+retarget` (delayed), `comment+close`, `set-dates`, `skip`. Leave `commentBody` null and `approved` false; the drafting skill fills `commentBody`, and approval comes only from the user at the posting step.
+
+Decisions may also carry `statusText` (the sentence for an on-schedule comment), `closeReason` (`COMPLETED` default, or `NOT_PLANNED`), and `followUps` (manual or separately approved actions such as creating a sub-issue). Ask once, before drafting, which comment style the user wants for delayed themes: the full Why/Impact template or a short one-liner.
 
 ### Step 5: Batch confirmations
 

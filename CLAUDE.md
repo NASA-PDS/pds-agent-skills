@@ -148,6 +148,8 @@ Monthly status review of Release Themes on a build's GitHub Project (for example
 
 **12. walking-through-theme-reviews** - Walks the user through each theme needing a decision (overdue, at-risk, needs-dates, needs-human) one at a time with links, evidence and a suggested action; records `decisions.json`
 - Writes nothing to GitHub and never marks a decision approved
+- Helper script: `scripts/refresh-theme-state.mjs` (live state before each card; themes can be closed or re-dated while a review is under way)
+- Rules: every question carries full URLs; not-started themes get a new Start/Target; dates that fall in the current statusing window require a status comment; assignee activity (`analyzing-theme-schedule/scripts/assignee-activity.mjs`) suggests the likely Why
 
 **13. posting-theme-status-comments** - Applies the user's approved decisions: posts the `📆` comment, sets Start/Target date issue fields, closes completed themes
 - Dry run by default; `--apply` writes only `approved: true` decisions; `--only` limits to one theme; mutations are limited to `addComment`, `closeIssue`, `setIssueFieldValue`

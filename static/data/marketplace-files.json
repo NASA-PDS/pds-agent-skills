@@ -8,13 +8,19 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 8087
+          "size": 9948
         },
         {
           "name": "scripts",
           "type": "directory",
           "path": "scripts",
           "children": [
+            {
+              "name": "assignee-activity.mjs",
+              "type": "file",
+              "path": "scripts/assignee-activity.mjs",
+              "size": 6115
+            },
             {
               "name": "build-review-report.mjs",
               "type": "file",
@@ -34,10 +40,10 @@
               "size": 6071
             }
           ],
-          "fileCount": 3
+          "fileCount": 4
         }
       ],
-      "fileCount": 4
+      "fileCount": 5
     },
     "collecting-theme-status": {
       "name": "collecting-theme-status",
@@ -358,7 +364,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 3910
+          "size": 4368
         },
         {
           "name": "resources",
@@ -373,9 +379,29 @@
             }
           ],
           "fileCount": 1
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "build-comments.mjs",
+              "type": "file",
+              "path": "scripts/build-comments.mjs",
+              "size": 4310
+            },
+            {
+              "name": "test-build-comments.mjs",
+              "type": "file",
+              "path": "scripts/test-build-comments.mjs",
+              "size": 2405
+            }
+          ],
+          "fileCount": 2
         }
       ],
-      "fileCount": 2
+      "fileCount": 4
     },
     "generating-accomplishments": {
       "name": "generating-accomplishments",
@@ -456,7 +482,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 3987
+          "size": 4606
         },
         {
           "name": "scripts",
@@ -467,13 +493,13 @@
               "name": "post-theme-status.mjs",
               "type": "file",
               "path": "scripts/post-theme-status.mjs",
-              "size": 22654
+              "size": 23443
             },
             {
               "name": "test-post-theme-status.mjs",
               "type": "file",
               "path": "scripts/test-post-theme-status.mjs",
-              "size": 11363
+              "size": 11568
             }
           ],
           "fileCount": 2
@@ -866,10 +892,24 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 5218
+          "size": 7690
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "refresh-theme-state.mjs",
+              "type": "file",
+              "path": "scripts/refresh-theme-state.mjs",
+              "size": 6743
+            }
+          ],
+          "fileCount": 1
         }
       ],
-      "fileCount": 1
+      "fileCount": 2
     }
   },
   "mcp-servers": {}

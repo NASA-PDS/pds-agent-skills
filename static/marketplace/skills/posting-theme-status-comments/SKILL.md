@@ -54,7 +54,10 @@ Add `--allow-non-sprint-end` only when the user explicitly wants a retarget date
 - Validation runs on the whole file before any write: known action, no `[HUMAN`, comment starts with `📆 MM/YYYY status:` matching `statusMonth`, retarget date is a sprint end, valid `YYYY-MM-DD` dates, start not after target.
 - Live checks per theme: the issue must exist; closed issues are not closed again; a comment already starting with `📆 <statusMonth> status` is not posted twice, so re-runs are safe.
 - Order per theme: set dates, then comment, then close. Execution stops at the first failed mutation and exits non-zero.
-- Only three mutations can be sent: `addComment`, `closeIssue` (COMPLETED), `setIssueFieldValue`. Anything else is refused. Field ids for "Start date" and "Target date" are looked up by name.
+- Only three mutations can be sent: `addComment`, `closeIssue` (COMPLETED or NOT_PLANNED), `setIssueFieldValue`. Anything else is refused. Field ids for "Start date" and "Target date" are looked up by name.
+- `closeReason` on a `comment+close` decision is `COMPLETED` (default) or `NOT_PLANNED` (won't fix, for example after a meeting decision to drop the theme).
+- Statusing-window rule: a `set-dates` decision whose Start date is on or before today gets a dry-run WARNING, because that theme also needs a status comment. Use `comment+retarget` for it.
+- `followUps` in a decision (for example "create a sub-issue") and descoping sub-issues to other themes are not performed by this script. Do them separately, with the user's approval (for example with `creating-pds-issues`), and tell the user which remain.
 - Writes `<decisions-file>.applied.json` next to the input: an append-only log of each action with before and after values, including on partial failure.
 
 ## Requirements

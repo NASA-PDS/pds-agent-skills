@@ -34,6 +34,17 @@ node scripts/sprint-info.mjs --today <YYYY-MM-DD> [--target <YYYY-MM-DD>] [--cou
 
 It prints the current sprint, the sprint containing the target date, the number of sprints left before the target, and the next sprint end dates (the only valid choices for a new Target date).
 
+### Step 2b: Check for diverted attention
+
+A theme often slips because its assignee was pulled onto something else, usually a high-severity bug or a security item. Collect what each theme and open-sub-issue assignee closed since the theme's Start date:
+
+```bash
+cd <skill-directory>
+node scripts/assignee-activity.mjs <collector.json> "$OUTPUT_DIR/assignee-activity.json" [--themes NASA-PDS/repo#1,NASA-PDS/repo#2]
+```
+
+Each closed item carries `highSeverity` (labels `s.critical`, `s.high`, `security`, `vulnerability`, or any `outlaw-tracker` issue) and a `reason`. Give each theme subagent its assignees' entries. In the verdict, add an evidence bullet "Possible diversion" that links the one to three most relevant closures (high severity first, closed during the theme's window), and raise the likely cause as a suggested Why in `humanQuestions`. Treat it as a lead, not a conclusion: the user confirms the cause.
+
 ### Step 3: Judge each theme (fan out one subagent per theme)
 
 Launch one subagent per theme, in parallel batches of at most 8. Put the rubric below in a file in the output directory and point each subagent at it, so each prompt stays short. Each subagent reads only its own theme's JSON, runs `sprint-info.mjs`, and **writes its verdict (schema below) to `<OUTPUT_DIR>/verdicts/<repo>-<number>.json`**, then replies with one line (`<repo>#<number> <verdict> <confidence>`). Do not let a subagent write to GitHub.
@@ -48,6 +59,12 @@ Launch one subagent per theme, in parallel batches of at most 8. Put the rubric 
 | `at-risk` | `daysToTarget >= 0` but not on-schedule. Name the trigger: no active work; behind the elapsed share by more than 15 points (only when the theme has 4+ sub-issues, since percent complete is binary with fewer); one sprint or less left with more than 25% open and no active work; open sub-issues Blocked, unassigned, or untouched for 30+ days; the only path to completion is a draft, conflicting, or failing PR. |
 | `needs-human` | No sub-issues, no Target date, inaccessible sub-issues, or a prior status comment this month that contradicts the data. |
 | `needs-dates` | Only for a theme with no Start date and at least one closed sub-issue, where open work remains. Recommend a Start date and a Target date (a sprint end). If every sub-issue is closed, use `complete` instead. |
+
+**Not started.** A theme whose Start date has passed but where no work has begun (every sub-issue is Todo and unassigned or untouched, none closed, no PRs, no sprint; or no sub-issues and project status Todo) is `at-risk` with the trigger "not started". The recommended action is a new expected Start date and Target date (a re-baseline), not just a status comment. Say so in the verdict, and suggest the new Start (the next sprint start) and Target.
+
+**Stale Target date.** If the latest status comment says the theme is delayed but the Target date field was not moved (still the old date, now past or inconsistent with the comment), say so in the evidence. Moving the Target date is part of the delayed action.
+
+**Descoped or dropped work.** Sub-issues closed as not planned, or themes with a recent meeting decision in the comments, are reasons the theme may be descoped or closed as won't fix. Surface them as questions; do not decide.
 
 Elapsed share is `daysSinceStart / (daysSinceStart + daysToTarget)`. Completion share is `subIssueSummary.percentCompleted`. A prior "on schedule" comment is not evidence by itself. A verdict is a recommendation; say how confident you are.
 
