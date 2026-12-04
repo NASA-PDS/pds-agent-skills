@@ -193,6 +193,60 @@
       "type": "skill",
       "skill_file_url": "/pds-agent-skills/marketplace/skills/terraform-conventions/SKILL.md",
       "zip_file_path": "assets/zip/terraform-conventions.zip"
+    },
+    {
+      "name": "collecting-theme-status",
+      "displayName": "Collect Release Theme Status",
+      "description": "Collect the data needed to status PDS Release Themes on a GitHub Project (v2) roadmap - open themes, Start/Target date issue fields, the full sub-issue tree, linked pull requests, and prior status comments. Read-only. Use when the user wants to review or status the current build's release themes, check theme progress against Target dates, or start the monthly schedule review.",
+      "category": "development-workflow",
+      "tags": [
+        "release-theme",
+        "schedule",
+        "github-projects",
+        "status",
+        "pds"
+      ],
+      "example": "Collect the status of all open release themes on the current build project",
+      "lastUpdated": "2026-12-04",
+      "type": "skill",
+      "skill_file_url": "/pds-agent-skills/marketplace/skills/collecting-theme-status/SKILL.md",
+      "zip_file_path": "assets/zip/collecting-theme-status.zip"
+    },
+    {
+      "name": "analyzing-theme-schedule",
+      "displayName": "Analyze Release Theme Schedule",
+      "description": "Review collected PDS Release Theme data and give a first-pass schedule verdict for each theme (complete, on schedule, at risk, overdue, needs human), with evidence, pull request insight, direct links, and a suggested new Target date on a sprint boundary. Read-only. Use after collecting-theme-status, or when the user asks whether release themes will hit their Target dates or how close open work is to finishing.",
+      "category": "development-workflow",
+      "tags": [
+        "release-theme",
+        "schedule",
+        "sprint",
+        "risk",
+        "pds"
+      ],
+      "example": "Will our open release themes hit their Target dates?",
+      "lastUpdated": "2026-12-04",
+      "type": "skill",
+      "skill_file_url": "/pds-agent-skills/marketplace/skills/analyzing-theme-schedule/SKILL.md",
+      "zip_file_path": "assets/zip/analyzing-theme-schedule.zip"
+    },
+    {
+      "name": "drafting-theme-status-comments",
+      "displayName": "Draft Release Theme Status Comments",
+      "description": "Draft the monthly status comment for each PDS Release Theme - close-out, \"In work on schedule\", or \"delayed X sprints\" with the Why/Impact template - from the verdicts produced by analyzing-theme-schedule. Writes drafts to local files only. Use when the user wants to draft, prepare, or review release theme status comments.",
+      "category": "development-workflow",
+      "tags": [
+        "release-theme",
+        "status",
+        "comments",
+        "schedule",
+        "pds"
+      ],
+      "example": "Draft this month's status comments for the release themes",
+      "lastUpdated": "2026-12-04",
+      "type": "skill",
+      "skill_file_url": "/pds-agent-skills/marketplace/skills/drafting-theme-status-comments/SKILL.md",
+      "zip_file_path": "assets/zip/drafting-theme-status-comments.zip"
     }
   ],
   "agents": [],

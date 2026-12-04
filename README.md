@@ -56,6 +56,9 @@ Skills help automate repetitive or complex workflows, making development more ef
 | **[generating-accomplishments](static/marketplace/skills/generating-accomplishments/SKILL.md)** | Generate PDS accomplishment status reports from activity.json or live lasso-issues data, grouped by PDC account (Platform Engineering, Node Support, CloudOps) | Sprint reports, quarterly reports, annual accomplishments, status updates |
 | **[creating-pds-issues](static/marketplace/skills/creating-pds-issues/SKILL.md)** | Create GitHub issues using NASA-PDS organizational templates | Bug reports, feature requests, tasks, vulnerabilities, release themes |
 | **[creating-pds-pull-requests](static/marketplace/skills/creating-pds-pull-requests/SKILL.md)** | Create GitHub pull requests with auto-detection of repo/branch, issue linking, reviewer assignment, and label management | Opening PRs, submitting code changes, linking issues to PRs, draft PRs |
+| **[collecting-theme-status](static/marketplace/skills/collecting-theme-status/SKILL.md)** | Collect open Release Themes from a GitHub Project with Start/Target dates, the sub-issue tree, linked PRs, and prior status comments (read-only) | Monthly theme status review, schedule checks |
+| **[analyzing-theme-schedule](static/marketplace/skills/analyzing-theme-schedule/SKILL.md)** | First-pass verdict per theme (complete, on schedule, at risk, overdue), PR insight, links, and a suggested new Target date on a sprint boundary (read-only) | Will themes hit their Target date, what is close to closing |
+| **[drafting-theme-status-comments](static/marketplace/skills/drafting-theme-status-comments/SKILL.md)** | Draft close-out, on-schedule, and delayed (Why/Impact) status comments for each theme as local files | Monthly status comments |
 
 ### 🔒 Security Workflow Skills
 

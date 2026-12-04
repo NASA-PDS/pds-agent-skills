@@ -130,6 +130,24 @@ Security vulnerability workflow automation for NASA PDS (SonarCloud + Dependabot
 - Tracks token usage in metrics
 - Helper scripts: `scripts/check-fix-prs.mjs`, `scripts/check-tracked-issues.mjs`, `scripts/dismiss-alerts.mjs`
 
+#### Release theme scheduling skills
+
+Monthly status review of Release Themes on a build's GitHub Project (for example NASA-PDS project 34). Start date and Target date are **organization issue fields** (read with `issueFieldValues`), not project fields. Themes are issues of Issue Type `Theme`. The skills form a pipeline; the first three are read-only or write local files only.
+
+**9. collecting-theme-status** - Collects open themes whose Start date has passed, the recursive sub-issue tree, linked PRs, and prior `📆 MM/YYYY status:` comments to JSON
+- Helper script: `scripts/collect-theme-status.mjs`
+- Requires `GITHUB_TOKEN` with `read:project` and Node.js v18+
+
+**10. analyzing-theme-schedule** - First-pass verdict per theme (complete, on-schedule, at-risk, overdue, needs-human), PR insight, links, suggested new Target date on a sprint boundary
+- Fans out one subagent per theme at run time (no agent definition file)
+- Helper script: `scripts/sprint-info.mjs`
+
+**11. drafting-theme-status-comments** - Drafts close-out, on-schedule, or delayed (Why/Impact template) comments as local files
+- Status month rule: day 25 or later is the current month, day 10 or earlier is the previous month, otherwise ask
+- Unresolved `[HUMAN: ...]` placeholders mean a draft is not ready to post
+
+Shared: `shared-resources/sprint-schedule.mjs` + `pds-sprint-schedule.csv` (PDS EN sprint calendar, extended past the last CSV row; tests in `test-sprint-schedule.mjs`).
+
 **Note:** Additional experimental/deprecated skills may be found in `backup/` directory.
 
 ## Shared Resources
