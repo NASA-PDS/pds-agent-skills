@@ -135,6 +135,59 @@ Then gather the required information based on the template type:
 - Repository name (auto-detect from git remote, or ask if not in a repo or unclear)
 - Description of the release theme
 
+### 1a. Clarify Until Precise (Iterate With the User)
+
+**Do not draft an issue from a vague request.** A short, accurate issue is only possible once the facts are clear. After the initial gathering, check what you have against the template's required fields and ask follow-up questions until each one is specific and unambiguous.
+
+**Ask when any of these is true:**
+- A required field is missing or only implied
+- The request uses vague wording ("it's broken", "slow", "doesn't work", "improve X") with no observable behavior, component, or measure
+- The expected behavior is unstated, or the actual vs. expected difference is unclear
+- Reproduction steps are missing, incomplete, or not repeatable by someone else
+- Version, environment, or component is unknown and would change the diagnosis
+- The scope is unclear (one issue or several? this repo or another? bug or feature?)
+- For a Feature Request: the persona, the goal, or the "why" is missing
+- For a Task or Theme: the done-condition or the parent issue is unclear
+- You would have to guess, or invent detail, to fill a field
+
+**How to ask:**
+- Ask only what is needed to fill the template accurately. Do not interrogate for optional fields.
+- Number every question (1, 2, 3, ...) and group them at the end of the message so the user can reply by number.
+- Keep each question short and concrete. Prefer closed or multiple-choice questions (use AskUserQuestion when there are clear options) over open-ended ones.
+- Ask at most 3-5 questions per round, most important first. Ask again after the answers if gaps remain.
+- Offer a proposed answer when you can infer one ("Is the expected behavior that validation passes with a warning?") so the user only has to confirm or correct.
+- Never fabricate missing details, versions, steps, or error messages. If the user does not know, write `Unknown` or omit the optional field.
+- If the request is already complete and unambiguous, skip questions and go straight to the draft.
+
+**Validate the issue type, especially Tasks:**
+
+People often file a Task because it is the easiest template, even when the work is really a bug or a feature. Before drafting a Task (and whenever the chosen type looks doubtful), use the target repository's context to decide whether the type is right:
+
+```bash
+gh repo view NASA-PDS/<repo-name> --json description,repositoryTopics
+gh issue list --repo NASA-PDS/<repo-name> --state all --limit 15 --json title,labels,issueType
+```
+
+Also look at the repository README and, if the user is in a local clone, the relevant code, to understand what the component does and who uses it.
+
+Apply these tests to the description:
+- **Bug:** something that exists today behaves incorrectly, crashes, or contradicts its documentation or requirements, even if the user phrased it as "fix", "update" or "clean up".
+- **Feature Request / requirement:** a new or changed capability that a user, operator or downstream system would notice ("add support for", "allow", "enable", "expose", "make X configurable").
+- **Task:** internal work with no user-visible behavior change, such as refactoring, dependency or build upgrades, CI/CD, test additions, documentation upkeep, release housekeeping, or a defined sub-task of a parent theme or issue.
+
+If the work looks like a Bug or Feature Request:
+- Say so, give the one-line reason, and propose the better type ("This changes what users of the validator can do, so it fits a Feature Request: 'As a Data Engineer, I want to...'. Switch?").
+- If the user agrees, switch templates and gather that template's fields. If they insist on a Task, respect that.
+- Do not silently change the type.
+
+**Check for duplicates before drafting:**
+
+```bash
+gh issue list --repo NASA-PDS/<repo-name> --state all --search "<key terms>" --limit 10
+```
+
+If a likely duplicate or related issue exists, show it to the user and ask whether to proceed, comment on the existing issue, or link the two.
+
 ### 2. Fill the Template
 
 Use the cached templates in `resources/templates/` directory. If templates are not cached, run the caching script first:
@@ -152,6 +205,15 @@ Fill templates with these guidelines:
 - Use bullet points and numbered lists for clarity
 - Include only essential technical details
 - Skip optional fields unless user provides information
+
+**Length Limits (keep issues short):**
+- Title: one line, ideally under 80 characters, in the required format
+- Each description field (bug description, expected behavior, motivation): 1-3 sentences
+- Reproduction steps: one action per step, no commentary
+- No background story, apologies, speculation about causes, or restating the title in the body
+- No log dumps: quote only the 1-5 lines of the error that matter
+- If a field needs more than a short paragraph, ask the user what is essential or whether the work should be split into separate issues
+- Do not pad empty fields. Use `N/A` or leave the field out rather than filling it with filler text
 
 **Security and Privacy - CRITICAL:**
 - **Remove or sanitize all sensitive information** before creating the issue
@@ -226,6 +288,23 @@ ERROR: Connection refused by host pds-db-primary-01.jpl.nasa.gov
 The error log shows:
 ERROR: Connection refused by database host
 ```
+
+### 2a. Review the Draft With the User (Required Before Creating)
+
+**Exception - Tasks:** If the final type is Task (after the type check in Section 1a), skip this approval step and create the issue directly. Still ask clarifying questions when needed, and still sanitize. If the type changed to Bug, Feature Request or any other type, this step applies.
+
+**For every other type, never create the issue on the first draft.** Show the user the complete draft and wait for approval:
+
+1. Issue type, target repository, title, labels, and parent issue (if any)
+2. The full body exactly as it will be posted (after sanitization)
+3. Any assumptions you made, flagged explicitly (for example, "Assumed version 4.2.0 - correct?")
+
+Then ask a numbered question such as "1. Create this issue as written, or what should change?"
+
+- If the user requests changes, revise and show the updated draft again. Repeat until approved.
+- If a revision raises new gaps, return to Section 1a and ask.
+- If the draft has grown long, trim it before showing it, and say what you cut.
+- Only proceed to Section 3 after the user explicitly approves.
 
 ### 3. Create the Issue
 
@@ -536,6 +615,9 @@ After creating the issue:
 - **Default assignee is jordanpadams** for triage (configurable via `PDS_ISSUE_ASSIGNEE` environment variable)
 - **Leave internal sections blank** - "Engineering Details" and "Integration & Test" fields are filled by the PDS engineering team after triage
 - **Skip optional fields** unless user explicitly provides information
+- **Ask before drafting, approve before creating** - clarify gaps (Section 1a) and get explicit approval of the draft (Section 2a); Tasks skip the approval step
+- **Check that a Task is really a Task** - use the repository's context to catch work that is actually a Bug or Feature Request, and propose the better type
+- **Keep issues short** - follow the length limits in Section 2; never pad or invent detail
 - **Validate repository exists** before creating issue using `gh repo view NASA-PDS/<repo-name>`
 
 ## Template Caching
