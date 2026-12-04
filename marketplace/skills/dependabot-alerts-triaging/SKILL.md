@@ -1,6 +1,6 @@
 ---
 name: dependabot-alerts-triaging
-description: Analyze GitHub Dependabot dependency vulnerability alerts and suggest triage decisions (dismiss/fix/escalate) with explanations. Also reports, per alert, whether a fix PR is open, whether it is current with the default branch, and whether its checks pass. Use when the user needs help reviewing Dependabot alerts, deciding whether dependencies are exploitable, or triaging CVEs across NASA PDS repositories.
+description: Analyze GitHub Dependabot dependency vulnerability alerts and suggest triage decisions (dismiss/fix/escalate) with explanations. Also reports, per alert, whether a fix PR is open, whether it is current with the default branch, and whether its checks pass. Also checks whether each alert is already tracked in the outlaw-tracker repository. Use when the user needs help reviewing Dependabot alerts, deciding whether dependencies are exploitable, or triaging CVEs across NASA PDS repositories.
 ---
 
 # Dependabot Alerts Triaging Skill
@@ -20,6 +20,7 @@ This skill helps you make informed triage decisions on GitHub Dependabot depende
 1. dependabot-alerts-exporting  → Export alerts to JSON
 2. dependabot-alerts-triaging   → THIS SKILL: Analyze & decide one by one
      check-fix-prs.mjs          → Add fix-PR status (open? current? checks passing?) to each alert
+     check-tracked-issues.mjs   → Add outlaw-tracker status (already tracked? closed? stale?) to each alert
 3. dismiss-alerts.mjs           → Apply dismissal decisions to GitHub
 ```
 
@@ -119,6 +120,40 @@ Use `alerts-prs.json` as the working JSON for the rest of the session. Every che
 
 If a repository's alerts come back `unknown` because they are no longer open, tell the user and offer to re-run the export for that repository before triaging it.
 
+### Step 1c: Compare with outlaw-tracker
+
+Some of these vulnerabilities are already tracked in `NASA-PDS/outlaw-tracker`. Compare every alert with the tracker's issues before triaging, so you link to existing tracking instead of creating a duplicate.
+
+```bash
+node scripts/check-tracked-issues.mjs alerts-prs.json alerts-tracked.json
+```
+
+Run it on the output of Step 1b (or on the raw export) and use `alerts-tracked.json` as the working JSON from here on. Every alert gains an `outlawTracker` object, and the file gains a top-level `trackerCheck` summary. Requires `GITHUB_TOKEN` with read access to the tracker repository, which is private. Use `--tracker <owner/repo>` for a different tracker.
+
+**Alert status (`outlawTracker.status`):**
+
+| Status | Meaning |
+|--------|---------|
+| `tracked` | An open tracker issue matches with `exact`, `high` or `medium` confidence |
+| `tracked-closed` | Matching issues exist but are all closed. The alert is still open, so the earlier fix may be incomplete or the problem has recurred |
+| `possible` | Only weak (`low`) matches: the package is named in an issue body, or the same CVE is tracked for a different repository |
+| `none` | Nothing found |
+
+**Match confidence** (`matches[].confidence`):
+
+| Confidence | Basis |
+|------------|-------|
+| `exact` | The issue body links to this alert's Dependabot URL (issues created by this skill do) |
+| `high` | The issue names the alert's CVE or GHSA id and the alert's repository |
+| `medium` | The issue title names the alert's package and the alert's repository |
+| `low` | Package named only in the body, or the id appears for another repository |
+
+**Reading the results correctly:**
+- Tracker issues name repositories inconsistently (`wds` for `wds-react-legacy`) and often cover a whole group of CVEs. The script matches shorter forms of a repository name and package names, not exact titles.
+- A `medium` match means the *package* is tracked, not necessarily this CVE. When `predatesAlert` is true, the issue was opened before the alert existed: read it before relying on it.
+- For `tracked-closed`, read the closing comments first. They say what was done and whether it was deployed, which tells you whether this is a recurrence or an incomplete fix.
+- `trackerCheck.openIssuesWithNoMatchingAlert` lists open tracker issues that mention a CVE or Dependabot but match no open alert. The alerts were probably fixed or dismissed, so the issue may be ready to close or may carry an out-of-date target version. Show the list to the user once, after loading, and offer to comment or close. Never close an issue without confirmation. Issues about things Dependabot does not report (infrastructure, WordPress) can appear here too.
+
 ### Step 2: Order the Queue
 
 Sort alerts: CRITICAL → HIGH → MEDIUM → LOW. Within the same severity, sort by CVSS score descending.
@@ -169,6 +204,12 @@ FIX PR:
 [With no PR: "None open — Dependabot security updates are PAUSED for this repo"
  or the updateError title, taken from fixPullRequest.summary.]
 
+TRACKING:
+  outlaw-tracker#NN (closed 2026-05-10): "[NASA-PDS/registry-legacy-solr] <earlier CVE>: lxml vulnerability ..."
+  Match:  medium (package in title); opened before this alert existed
+  Note:   the alert is still open after the issue was closed — earlier fix incomplete, or recurrence
+[With no match: "Not tracked in outlaw-tracker". Take the wording from outlawTracker.summary.]
+
 MY RECOMMENDATION:
   Action:     fix
   Reason:     Patch available (6.1.0). Runtime dep. Likely reachable with external XML.
@@ -192,6 +233,11 @@ Take the FIX PR block from `fixPullRequest` (run Step 1b first). Let it shape th
 - A `ready` PR makes **fix** cheap ("review and merge PR #N"). Mention it before suggesting a dismissal, unless the update is a risky major bump.
 - A PR that is `ci-failing`, `conflicts` or `insufficient-version`, or no PR at all, means the fix needs manual work. Say what that work is.
 - When there is no PR and no patched version exists, upgrading is not possible; weigh `tolerable_risk` or `no_bandwidth`, or replacing the package.
+
+Use the TRACKING block the same way:
+- `tracked`: the work is already filed. Link to the existing issue rather than creating one, and say whether it needs an update (an outdated target version, a new CVE for the same package).
+- `tracked-closed`: say what the closing comments report and why the alert is still open. Prefer commenting on or reopening the old issue; a new issue is only right when the root cause differs, and it should reference the old one.
+- `possible`: mention it, but do not treat it as tracking.
 
 If the user picks option 5 (investigate more), search the repository using available tools:
 - Look for imports and usages of the flagged package/function
@@ -233,7 +279,9 @@ Valid `dismissedReason` values (GitHub API):
 
 ### Step 5: Create outlaw-tracker Issue (When action = fix)
 
-When the user approves **fix**, immediately create a GitHub issue before moving to the next alert. Write the body to `/tmp/dependabot_issue_body.md` using the Write tool, then:
+When the user approves **fix**, check `outlawTracker.status` first. If it is `tracked` or `tracked-closed`, do not create a new issue: comment on the existing issue with the new alert (for `tracked-closed`, ask whether to reopen it), and record that issue's URL in `triage.githubIssueUrl`. Create a new issue only for `none` or `possible`, or when the user asks for one.
+
+To create a new issue, do it immediately, before moving to the next alert. Write the body to `/tmp/dependabot_issue_body.md` using the Write tool, then:
 
 ```bash
 gh issue create \
@@ -390,7 +438,8 @@ After recording each alert's decision:
       "cveId": "CVE-2026-41066",
       "decision": "inaccurate",
       "rationale": "lxml never imported or used in codebase",
-      "fixPr": { "number": 45, "readiness": "behind-default" }
+      "fixPr": { "number": 45, "readiness": "behind-default" },
+      "trackerIssue": 22
     }
   ]
 }
@@ -579,3 +628,5 @@ Dismissals have been applied to GitHub via the Dependabot API.
 - **Fix PR status is about effort, not risk** — a green, current PR does not make an unreachable CVE exploitable, and a missing PR does not make a reachable one safe
 - **Never trust a stale green** — a passing PR that is behind the default branch has not been tested against it
 - **`probable` and `insufficient-version` matter** — one Dependabot PR often covers several alerts, but not always all of them; check the target version against each alert's patched version
+- **Check the tracker before filing** — duplicate issues split the history; link to or reopen the existing one
+- **A closed tracker issue does not mean the problem is gone** — if the alert is still open, find out what was closed and why it came back

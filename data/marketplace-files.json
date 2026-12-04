@@ -22,7 +22,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 20508
+          "size": 26627
         },
         {
           "name": "resources",
@@ -239,7 +239,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 23856
+          "size": 28309
         },
         {
           "name": "scripts",
@@ -253,16 +253,22 @@
               "size": 19873
             },
             {
+              "name": "check-tracked-issues.mjs",
+              "type": "file",
+              "path": "scripts/check-tracked-issues.mjs",
+              "size": 12968
+            },
+            {
               "name": "dismiss-alerts.mjs",
               "type": "file",
               "path": "scripts/dismiss-alerts.mjs",
               "size": 5956
             }
           ],
-          "fileCount": 2
+          "fileCount": 3
         }
       ],
-      "fileCount": 3
+      "fileCount": 4
     },
     "generating-accomplishments": {
       "name": "generating-accomplishments",
