@@ -15,6 +15,10 @@ static/assets/zip/
 /static/marketplace/skills/sonarcloud-security-exporting/scripts/*.csv
 /static/marketplace/skills/sonarcloud-security-exporting/scripts/*.txt
 dependabot-alerts-*.json
+# release theme status review output
+theme-status-*.json
+theme-verdicts-*.json
+theme-review-*.md
 /sonarcloud-triage-metrics.json
 /TRIAGE_METRICS.md
 

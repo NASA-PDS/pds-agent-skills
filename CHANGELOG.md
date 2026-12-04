@@ -36,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **collecting-theme-status**, **analyzing-theme-schedule** and **drafting-theme-status-comments** help status Release Themes on a build's GitHub Project
+  - The collector reads open Theme issues, their Start/Target date organization issue fields, the recursive sub-issue tree, linked pull requests, and prior `📆` status comments; read-only
+  - The analysis gives a first-pass verdict per theme with pull request insight and links, and suggests a new Target date on a sprint boundary
+  - The drafting skill writes local comment files (close-out, in work on schedule, delayed with the Why/Impact template); nothing is posted to GitHub
+  - **analyzing-theme-schedule** writes one verdict file per theme and ships `scripts/build-review-report.mjs` to merge them into the report; on-schedule requires evidence of active work, and undated themes with a closed sub-issue are analyzed too
+  - **walking-through-theme-reviews** walks the user through each theme needing a decision one at a time and records `decisions.json`; it re-checks live state before each card (`scripts/refresh-theme-state.mjs`), requires a status comment when new dates fall in the current statusing window, and supports re-baselining not-started themes, descoping, won't-fix closes and follow-up actions
+  - **analyzing-theme-schedule** also ships `scripts/assignee-activity.mjs`, which lists what each assignee closed since the theme's Start date (high-severity items flagged) so the review can show likely diversions of attention; not-started themes are flagged for a new Start and Target date
+  - **drafting-theme-status-comments** ships `scripts/build-comments.mjs`, which builds comment text from `decisions.json` in a full (Why/Impact) or short style
+  - **posting-theme-status-comments** applies approved decisions (comment, Start/Target date fields, close) with a dry-run default, `--only`, and an allowlist of three GraphQL mutations
+  - `shared-resources/sprint-schedule.mjs` and `pds-sprint-schedule.csv` model the PDS EN sprint calendar and extend the cadence past the last CSV row, with offline tests in `shared-resources/test-sprint-schedule.mjs`
 - **dependabot-alerts-triaging** now compares every alert with the issues in `NASA-PDS/outlaw-tracker` (new Step 1c and `scripts/check-tracked-issues.mjs`)
   - Matches by the alert URL in the issue body, CVE or GHSA id, and package name in the title, each together with the repository; repository names are matched by shorter forms (`wds` for `wds-react-legacy`), since issue titles are not consistent
   - Reports `tracked`, `tracked-closed` (alert still open after the issue was closed, so a possible recurrence or incomplete fix), `possible`, or `none`, with a confidence level and a flag when the issue was opened before the alert existed

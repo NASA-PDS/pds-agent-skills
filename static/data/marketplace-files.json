@@ -1,5 +1,77 @@
 {
   "skills": {
+    "analyzing-theme-schedule": {
+      "name": "analyzing-theme-schedule",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 9948
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "assignee-activity.mjs",
+              "type": "file",
+              "path": "scripts/assignee-activity.mjs",
+              "size": 6115
+            },
+            {
+              "name": "build-review-report.mjs",
+              "type": "file",
+              "path": "scripts/build-review-report.mjs",
+              "size": 11660
+            },
+            {
+              "name": "sprint-info.mjs",
+              "type": "file",
+              "path": "scripts/sprint-info.mjs",
+              "size": 3225
+            },
+            {
+              "name": "test-build-review-report.mjs",
+              "type": "file",
+              "path": "scripts/test-build-review-report.mjs",
+              "size": 6071
+            }
+          ],
+          "fileCount": 4
+        }
+      ],
+      "fileCount": 5
+    },
+    "collecting-theme-status": {
+      "name": "collecting-theme-status",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 4602
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "collect-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/collect-theme-status.mjs",
+              "size": 21476
+            }
+          ],
+          "fileCount": 1
+        }
+      ],
+      "fileCount": 2
+    },
     "creating-pds-issues": {
       "name": "creating-pds-issues",
       "type": "directory",
@@ -22,7 +94,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 20508
+          "size": 28373
         },
         {
           "name": "resources",
@@ -59,6 +131,20 @@
                   "size": 13
                 },
                 {
+                  "name": ".claude",
+                  "type": "directory",
+                  "path": "resources/templates/.claude",
+                  "children": [
+                    {
+                      "name": "settings.local.json",
+                      "type": "file",
+                      "path": "resources/templates/.claude/settings.local.json",
+                      "size": 165
+                    }
+                  ],
+                  "fileCount": 1
+                },
+                {
                   "name": "config.yml",
                   "type": "file",
                   "path": "resources/templates/config.yml",
@@ -83,10 +169,10 @@
                   "size": 1178
                 }
               ],
-              "fileCount": 8
+              "fileCount": 9
             }
           ],
-          "fileCount": 8
+          "fileCount": 9
         },
         {
           "name": "scripts",
@@ -127,7 +213,7 @@
           "fileCount": 5
         }
       ],
-      "fileCount": 15
+      "fileCount": 16
     },
     "creating-pds-pull-requests": {
       "name": "creating-pds-pull-requests",
@@ -239,7 +325,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 23856
+          "size": 28309
         },
         {
           "name": "scripts",
@@ -253,16 +339,69 @@
               "size": 19873
             },
             {
+              "name": "check-tracked-issues.mjs",
+              "type": "file",
+              "path": "scripts/check-tracked-issues.mjs",
+              "size": 12968
+            },
+            {
               "name": "dismiss-alerts.mjs",
               "type": "file",
               "path": "scripts/dismiss-alerts.mjs",
               "size": 5956
             }
           ],
+          "fileCount": 3
+        }
+      ],
+      "fileCount": 4
+    },
+    "drafting-theme-status-comments": {
+      "name": "drafting-theme-status-comments",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 4368
+        },
+        {
+          "name": "resources",
+          "type": "directory",
+          "path": "resources",
+          "children": [
+            {
+              "name": "comment-templates.md",
+              "type": "file",
+              "path": "resources/comment-templates.md",
+              "size": 2622
+            }
+          ],
+          "fileCount": 1
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "build-comments.mjs",
+              "type": "file",
+              "path": "scripts/build-comments.mjs",
+              "size": 4310
+            },
+            {
+              "name": "test-build-comments.mjs",
+              "type": "file",
+              "path": "scripts/test-build-comments.mjs",
+              "size": 2405
+            }
+          ],
           "fileCount": 2
         }
       ],
-      "fileCount": 3
+      "fileCount": 4
     },
     "generating-accomplishments": {
       "name": "generating-accomplishments",
@@ -279,6 +418,13 @@
           "type": "file",
           "path": "pds-products.yaml",
           "size": 10607
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [],
+          "fileCount": 0
         }
       ],
       "fileCount": 2
@@ -328,6 +474,39 @@
       ],
       "fileCount": 5
     },
+    "posting-theme-status-comments": {
+      "name": "posting-theme-status-comments",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 4606
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "post-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/post-theme-status.mjs",
+              "size": 23443
+            },
+            {
+              "name": "test-post-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/test-post-theme-status.mjs",
+              "size": 11568
+            }
+          ],
+          "fileCount": 2
+        }
+      ],
+      "fileCount": 3
+    },
     "shared-resources": {
       "name": "shared-resources",
       "type": "directory",
@@ -339,19 +518,37 @@
           "size": 16436
         },
         {
+          "name": "pds-sprint-schedule.csv",
+          "type": "file",
+          "path": "pds-sprint-schedule.csv",
+          "size": 2452
+        },
+        {
           "name": "products-config.mjs",
           "type": "file",
           "path": "products-config.mjs",
           "size": 3559
         },
         {
+          "name": "sprint-schedule.mjs",
+          "type": "file",
+          "path": "sprint-schedule.mjs",
+          "size": 8516
+        },
+        {
           "name": "test-products-config.mjs",
           "type": "file",
           "path": "test-products-config.mjs",
           "size": 2605
+        },
+        {
+          "name": "test-sprint-schedule.mjs",
+          "type": "file",
+          "path": "test-sprint-schedule.mjs",
+          "size": 5189
         }
       ],
-      "fileCount": 3
+      "fileCount": 6
     },
     "sonarcloud-security-exporting": {
       "name": "sonarcloud-security-exporting",
@@ -390,6 +587,36 @@
           "size": 6222
         },
         {
+          "name": "cloud-tools.json",
+          "type": "file",
+          "path": "cloud-tools.json",
+          "size": 16631
+        },
+        {
+          "name": "data-upload-manager.json",
+          "type": "file",
+          "path": "data-upload-manager.json",
+          "size": 17048
+        },
+        {
+          "name": "deep-archive.json",
+          "type": "file",
+          "path": "deep-archive.json",
+          "size": 18669
+        },
+        {
+          "name": "devops.json",
+          "type": "file",
+          "path": "devops.json",
+          "size": 506
+        },
+        {
+          "name": "doi-service.json",
+          "type": "file",
+          "path": "doi-service.json",
+          "size": 52005
+        },
+        {
           "name": "examples",
           "type": "directory",
           "path": "examples",
@@ -410,6 +637,72 @@
           "fileCount": 2
         },
         {
+          "name": "harvest.json",
+          "type": "file",
+          "path": "harvest.json",
+          "size": 2080
+        },
+        {
+          "name": "monitoring.json",
+          "type": "file",
+          "path": "monitoring.json",
+          "size": 7530
+        },
+        {
+          "name": "nasa-pds-github-io.json",
+          "type": "file",
+          "path": "nasa-pds-github-io.json",
+          "size": 113109
+        },
+        {
+          "name": "nucleus.json",
+          "type": "file",
+          "path": "nucleus.json",
+          "size": 35509
+        },
+        {
+          "name": "operations.json",
+          "type": "file",
+          "path": "operations.json",
+          "size": 14402
+        },
+        {
+          "name": "pds4-information-model.json",
+          "type": "file",
+          "path": "pds4-information-model.json",
+          "size": 9548
+        },
+        {
+          "name": "portal-tasks.json",
+          "type": "file",
+          "path": "portal-tasks.json",
+          "size": 512
+        },
+        {
+          "name": "registry-api.json",
+          "type": "file",
+          "path": "registry-api.json",
+          "size": 6611
+        },
+        {
+          "name": "registry-legacy-solr.json",
+          "type": "file",
+          "path": "registry-legacy-solr.json",
+          "size": 28118
+        },
+        {
+          "name": "registry-sweepers.json",
+          "type": "file",
+          "path": "registry-sweepers.json",
+          "size": 34105
+        },
+        {
+          "name": "registry.json",
+          "type": "file",
+          "path": "registry.json",
+          "size": 12988
+        },
+        {
           "name": "scripts",
           "type": "directory",
           "path": "scripts",
@@ -421,10 +714,52 @@
               "size": 5291
             },
             {
+              "name": "all-open-issues.json",
+              "type": "file",
+              "path": "scripts/all-open-issues.json",
+              "size": 94276
+            },
+            {
+              "name": "export-log.txt",
+              "type": "file",
+              "path": "scripts/export-log.txt",
+              "size": 6909
+            },
+            {
               "name": "fetch-security-issues.mjs",
               "type": "file",
               "path": "scripts/fetch-security-issues.mjs",
               "size": 20482
+            },
+            {
+              "name": "pds-tf-modules-issues.json",
+              "type": "file",
+              "path": "scripts/pds-tf-modules-issues.json",
+              "size": 4660
+            },
+            {
+              "name": "pds-tf-modules-triage-fixed.json",
+              "type": "file",
+              "path": "scripts/pds-tf-modules-triage-fixed.json",
+              "size": 7820
+            },
+            {
+              "name": "pds-tf-modules-triage.json",
+              "type": "file",
+              "path": "scripts/pds-tf-modules-triage.json",
+              "size": 7429
+            },
+            {
+              "name": "test-csv-small.csv",
+              "type": "file",
+              "path": "scripts/test-csv-small.csv",
+              "size": 25641
+            },
+            {
+              "name": "test-json-small.json",
+              "type": "file",
+              "path": "scripts/test-json-small.json",
+              "size": 112257
             },
             {
               "name": "test-json-structure.mjs",
@@ -433,16 +768,34 @@
               "size": 2128
             },
             {
+              "name": "test-output.json",
+              "type": "file",
+              "path": "scripts/test-output.json",
+              "size": 1823
+            },
+            {
               "name": "test-parse-args.mjs",
               "type": "file",
               "path": "scripts/test-parse-args.mjs",
               "size": 1333
             }
           ],
-          "fileCount": 4
+          "fileCount": 12
+        },
+        {
+          "name": "sonarcloud-security-triage.csv",
+          "type": "file",
+          "path": "sonarcloud-security-triage.csv",
+          "size": 1751524
+        },
+        {
+          "name": "validate.json",
+          "type": "file",
+          "path": "validate.json",
+          "size": 112257
         }
       ],
-      "fileCount": 10
+      "fileCount": 36
     },
     "sonarcloud-security-triaging": {
       "name": "sonarcloud-security-triaging",
@@ -530,6 +883,33 @@
         }
       ],
       "fileCount": 3
+    },
+    "walking-through-theme-reviews": {
+      "name": "walking-through-theme-reviews",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 7690
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "refresh-theme-state.mjs",
+              "type": "file",
+              "path": "scripts/refresh-theme-state.mjs",
+              "size": 6743
+            }
+          ],
+          "fileCount": 1
+        }
+      ],
+      "fileCount": 2
     }
   },
   "mcp-servers": {}
