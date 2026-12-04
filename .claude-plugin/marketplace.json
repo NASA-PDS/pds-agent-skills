@@ -218,6 +218,38 @@
         "schedule",
         "pds"
       ]
+    },
+    {
+      "name": "walking-through-theme-reviews",
+      "description": "Walk the user through each Release Theme that needs a decision, one at a time, with links, evidence and a suggested action, then record the user's decisions to decisions.json for drafting and posting. Use after analyzing-theme-schedule, when the user wants to review themes one by one, make status decisions, or prepare to update and comment on theme issues.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/walking-through-theme-reviews"
+      ],
+      "keywords": [
+        "release-theme",
+        "review",
+        "decisions",
+        "schedule",
+        "pds"
+      ]
+    },
+    {
+      "name": "posting-theme-status-comments",
+      "description": "Apply the user's approved Release Theme status decisions to GitHub: post the status comment, set Start and Target date issue fields, and close completed themes. Dry run by default; writes only approved decisions, one theme at a time on request. Use after the user has reviewed drafted comments and asked to post or apply them.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/posting-theme-status-comments"
+      ],
+      "keywords": [
+        "release-theme",
+        "status",
+        "github",
+        "schedule",
+        "pds"
+      ]
     }
   ]
 }

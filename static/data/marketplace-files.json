@@ -8,7 +8,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 6668
+          "size": 8087
         },
         {
           "name": "scripts",
@@ -16,16 +16,28 @@
           "path": "scripts",
           "children": [
             {
+              "name": "build-review-report.mjs",
+              "type": "file",
+              "path": "scripts/build-review-report.mjs",
+              "size": 11660
+            },
+            {
               "name": "sprint-info.mjs",
               "type": "file",
               "path": "scripts/sprint-info.mjs",
               "size": 3225
+            },
+            {
+              "name": "test-build-review-report.mjs",
+              "type": "file",
+              "path": "scripts/test-build-review-report.mjs",
+              "size": 6071
             }
           ],
-          "fileCount": 1
+          "fileCount": 3
         }
       ],
-      "fileCount": 2
+      "fileCount": 4
     },
     "collecting-theme-status": {
       "name": "collecting-theme-status",
@@ -346,7 +358,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 3484
+          "size": 3910
         },
         {
           "name": "resources",
@@ -435,6 +447,39 @@
         }
       ],
       "fileCount": 5
+    },
+    "posting-theme-status-comments": {
+      "name": "posting-theme-status-comments",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 3987
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "post-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/post-theme-status.mjs",
+              "size": 22654
+            },
+            {
+              "name": "test-post-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/test-post-theme-status.mjs",
+              "size": 11363
+            }
+          ],
+          "fileCount": 2
+        }
+      ],
+      "fileCount": 3
     },
     "shared-resources": {
       "name": "shared-resources",
@@ -812,6 +857,19 @@
         }
       ],
       "fileCount": 3
+    },
+    "walking-through-theme-reviews": {
+      "name": "walking-through-theme-reviews",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 5218
+        }
+      ],
+      "fileCount": 1
     }
   },
   "mcp-servers": {}

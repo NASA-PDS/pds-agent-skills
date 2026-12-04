@@ -247,6 +247,42 @@
       "type": "skill",
       "skill_file_url": "/pds-agent-skills/marketplace/skills/drafting-theme-status-comments/SKILL.md",
       "zip_file_path": "assets/zip/drafting-theme-status-comments.zip"
+    },
+    {
+      "name": "walking-through-theme-reviews",
+      "displayName": "Walk Through Release Theme Reviews",
+      "description": "Walk the user through each Release Theme that needs a decision, one at a time, with links, evidence and a suggested action, then record the user's decisions to decisions.json for drafting and posting. Use after analyzing-theme-schedule, when the user wants to review themes one by one, make status decisions, or prepare to update and comment on theme issues.",
+      "category": "development-workflow",
+      "tags": [
+        "release-theme",
+        "review",
+        "decisions",
+        "schedule",
+        "pds"
+      ],
+      "example": "Walk me through the release themes that need a decision",
+      "lastUpdated": "2026-12-04",
+      "type": "skill",
+      "skill_file_url": "/pds-agent-skills/marketplace/skills/walking-through-theme-reviews/SKILL.md",
+      "zip_file_path": "assets/zip/walking-through-theme-reviews.zip"
+    },
+    {
+      "name": "posting-theme-status-comments",
+      "displayName": "Post Release Theme Status Updates",
+      "description": "Apply the user's approved Release Theme status decisions to GitHub: post the status comment, set Start and Target date issue fields, and close completed themes. Dry run by default; writes only approved decisions, one theme at a time on request. Use after the user has reviewed drafted comments and asked to post or apply them.",
+      "category": "development-workflow",
+      "tags": [
+        "release-theme",
+        "status",
+        "github",
+        "schedule",
+        "pds"
+      ],
+      "example": "Post the approved status comments for the release themes",
+      "lastUpdated": "2026-12-04",
+      "type": "skill",
+      "skill_file_url": "/pds-agent-skills/marketplace/skills/posting-theme-status-comments/SKILL.md",
+      "zip_file_path": "assets/zip/posting-theme-status-comments.zip"
     }
   ],
   "agents": [],

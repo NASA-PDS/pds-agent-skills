@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The collector reads open Theme issues, their Start/Target date organization issue fields, the recursive sub-issue tree, linked pull requests, and prior `📆` status comments; read-only
   - The analysis gives a first-pass verdict per theme with pull request insight and links, and suggests a new Target date on a sprint boundary
   - The drafting skill writes local comment files (close-out, in work on schedule, delayed with the Why/Impact template); nothing is posted to GitHub
+  - **analyzing-theme-schedule** writes one verdict file per theme and ships `scripts/build-review-report.mjs` to merge them into the report; on-schedule requires evidence of active work, and undated themes with a closed sub-issue are analyzed too
+  - **walking-through-theme-reviews** walks the user through each theme needing a decision one at a time and records `decisions.json`
+  - **posting-theme-status-comments** applies approved decisions (comment, Start/Target date fields, close) with a dry-run default, `--only`, and an allowlist of three GraphQL mutations
   - `shared-resources/sprint-schedule.mjs` and `pds-sprint-schedule.csv` model the PDS EN sprint calendar and extend the cadence past the last CSV row, with offline tests in `shared-resources/test-sprint-schedule.mjs`
 - **dependabot-alerts-triaging** now compares every alert with the issues in `NASA-PDS/outlaw-tracker` (new Step 1c and `scripts/check-tracked-issues.mjs`)
   - Matches by the alert URL in the issue body, CVE or GHSA id, and package name in the title, each together with the repository; repository names are matched by shorter forms (`wds` for `wds-react-legacy`), since issue titles are not consistent

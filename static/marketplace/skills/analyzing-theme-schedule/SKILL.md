@@ -36,20 +36,20 @@ It prints the current sprint, the sprint containing the target date, the number 
 
 ### Step 3: Judge each theme (fan out one subagent per theme)
 
-Launch one subagent per in-scope theme, in parallel batches of at most 8. Give each subagent only that theme's JSON object, the sprint-info output, and the rubric below. Each returns one JSON verdict (schema below). Do not let a subagent write to GitHub.
+Launch one subagent per theme, in parallel batches of at most 8. Put the rubric below in a file in the output directory and point each subagent at it, so each prompt stays short. Each subagent reads only its own theme's JSON, runs `sprint-info.mjs`, and **writes its verdict (schema below) to `<OUTPUT_DIR>/verdicts/<repo>-<number>.json`**, then replies with one line (`<repo>#<number> <verdict> <confidence>`). Do not let a subagent write to GitHub.
 
-**Verdict rubric**
+**Verdict rubric.** Decide from evidence. The team may well be behind on many themes, so do not force "on-schedule" and do not default to "at-risk".
 
 | Verdict | When |
 |---|---|
 | `complete` | Sub-issue tree has at least one item and none are open. If some were closed as not planned, say so. |
-| `on-schedule` | Open work remains, `daysToTarget >= 0`, and progress is not behind the elapsed share of the schedule by more than 15 points. |
-| `at-risk` | Not yet late, but any of: behind elapsed time by more than 15 points; one sprint or less remains with more than 25% of sub-issues open; open sub-issues are Blocked, unassigned, or untouched for 30+ days; no open sub-issue is in the current sprint. |
 | `overdue` | `daysToTarget < 0` and open sub-issues remain. |
-| `needs-human` | No sub-issues, no Target date, inaccessible sub-issues, or a prior status comment for this month that disagrees with the data. |
+| `on-schedule` | `daysToTarget >= 0`, **and** there is active work, **and** the remaining work looks achievable in the sprints left. Active work: an open sub-issue that is In Progress or Review/QA and updated within 14 days, or an open non-draft PR updated within 14 days that is not failing or conflicting. Achievable: at most 2 open sub-issues with at least 1 sprint left, or percent complete within 15 points of the elapsed share. |
+| `at-risk` | `daysToTarget >= 0` but not on-schedule. Name the trigger: no active work; behind the elapsed share by more than 15 points (only when the theme has 4+ sub-issues, since percent complete is binary with fewer); one sprint or less left with more than 25% open and no active work; open sub-issues Blocked, unassigned, or untouched for 30+ days; the only path to completion is a draft, conflicting, or failing PR. |
+| `needs-human` | No sub-issues, no Target date, inaccessible sub-issues, or a prior status comment this month that contradicts the data. |
 | `needs-dates` | Only for a theme with no Start date and at least one closed sub-issue, where open work remains. Recommend a Start date and a Target date (a sprint end). If every sub-issue is closed, use `complete` instead. |
 
-Elapsed share is `daysSinceStart / (daysSinceStart + daysToTarget)`. Completion share is `subIssueSummary.percentCompleted`. A verdict is a recommendation; say how confident you are.
+Elapsed share is `daysSinceStart / (daysSinceStart + daysToTarget)`. Completion share is `subIssueSummary.percentCompleted`. A prior "on schedule" comment is not evidence by itself. A verdict is a recommendation; say how confident you are.
 
 **Pull request insight** (for each open sub-issue with linked pull requests), classify each PR:
 
@@ -86,13 +86,23 @@ Say whether open PRs put the theme close to closing ("2 of 2 open sub-issues hav
   "closeness": "one sentence on how near the theme is to closing",
   "suggestedTargetDate": "YYYY-MM-DD or null",
   "suggestedDelayedSprints": 0,
+  "targetRange": "optional plain-text range when pace is unknown, otherwise null",
   "humanQuestions": ["what only a person can answer, such as resourcing or customer impact"]
 }
 ```
 
+Types are strict: `suggestedTargetDate` is a `YYYY-MM-DD` string or null (never a range or prose), `suggestedDelayedSprints` is an integer or null, and ranges go in `targetRange`.
+
 ### Step 4: Write the report
 
-Write `theme-review-<project>-<date>.md` and `theme-verdicts-<project>-<date>.json` into the output directory.
+Merge the verdict files into the report with the helper (warns about malformed verdicts and unmatched themes):
+
+```bash
+cd <skill-directory>
+node scripts/build-review-report.mjs <collector.json> "$OUTPUT_DIR/verdicts" "$OUTPUT_DIR"
+```
+
+It writes `theme-review-<project>-<date>.md` and `theme-verdicts-<project>-<date>.json` into the output directory.
 
 The report is short and scannable:
 1. **At a Glance** table: counts per verdict, plus the not-started and missing-date lists.
@@ -105,7 +115,7 @@ Keep each theme to what a person needs to decide. No narratives.
 
 ### Step 5: Hand back to the user
 
-Summarize in a few lines, point to the report, and ask which themes to draft comments for. Offer `drafting-theme-status-comments`.
+Summarize in a few lines and point to the report. Then offer `walking-through-theme-reviews`, which goes through each theme that needs a decision one by one with links and insights, and records the user's decisions.
 
 ## Rules
 

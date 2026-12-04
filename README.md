@@ -59,6 +59,8 @@ Skills help automate repetitive or complex workflows, making development more ef
 | **[collecting-theme-status](static/marketplace/skills/collecting-theme-status/SKILL.md)** | Collect open Release Themes from a GitHub Project with Start/Target dates, the sub-issue tree, linked PRs, and prior status comments (read-only) | Monthly theme status review, schedule checks |
 | **[analyzing-theme-schedule](static/marketplace/skills/analyzing-theme-schedule/SKILL.md)** | First-pass verdict per theme (complete, on schedule, at risk, overdue), PR insight, links, and a suggested new Target date on a sprint boundary (read-only) | Will themes hit their Target date, what is close to closing |
 | **[drafting-theme-status-comments](static/marketplace/skills/drafting-theme-status-comments/SKILL.md)** | Draft close-out, on-schedule, and delayed (Why/Impact) status comments for each theme as local files | Monthly status comments |
+| **[walking-through-theme-reviews](static/marketplace/skills/walking-through-theme-reviews/SKILL.md)** | Walk through each theme that needs a decision one by one with links and evidence, and record the decisions to decisions.json | Reviewing overdue and at-risk themes, deciding status |
+| **[posting-theme-status-comments](static/marketplace/skills/posting-theme-status-comments/SKILL.md)** | Apply approved decisions: post the status comment, set Start/Target date fields, close completed themes (dry run by default) | Posting monthly status, updating Target dates |
 
 ### 🔒 Security Workflow Skills
 
