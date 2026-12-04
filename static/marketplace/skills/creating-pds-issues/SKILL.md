@@ -188,6 +188,20 @@ gh issue list --repo NASA-PDS/<repo-name> --state all --search "<key terms>" --l
 
 If a likely duplicate or related issue exists, show it to the user and ask whether to proceed, comment on the existing issue, or link the two.
 
+**Ask about planning metadata (every issue type):**
+
+Always ask these three questions, together in one numbered round, unless the user already answered them in the request. Offer "No" / "Default" as an easy answer for each.
+
+1. **Build:** "Should this be assigned to a specific build (adds a `B<number>` label, for example `B19.1`)?" To offer real choices, list the build labels that exist in the repository and propose the most recent:
+   ```bash
+   gh label list --repo NASA-PDS/<repo-name> --search "B" --limit 30
+   ```
+   Only accept a label that exists in the repo (or the user confirms it should be created). If the repo has no build labels, say so and skip the label.
+2. **Assignee:** "Should this be assigned to a specific person? (default: `jordanpadams` for triage)" Validate a named assignee is a GitHub login with access; do not guess a login from a first name.
+3. **Sprint:** "Should this be added to the current sprint (adds the `sprint-backlog` label)?"
+
+Apply the answers when creating the issue (Section 3): add the build label and/or `sprint-backlog` to the label list, and use the chosen assignee in place of the default. If the user answers "No" or "Default", add nothing extra.
+
 ### 2. Fill the Template
 
 Use the cached templates in `resources/templates/` directory. If templates are not cached, run the caching script first:
@@ -295,7 +309,7 @@ ERROR: Connection refused by database host
 
 **For every other type, never create the issue on the first draft.** Show the user the complete draft and wait for approval:
 
-1. Issue type, target repository, title, labels, and parent issue (if any)
+1. Issue type, target repository, title, labels (including any build or `sprint-backlog` label), assignee, and parent issue (if any)
 2. The full body exactly as it will be posted (after sanitization)
 3. Any assumptions you made, flagged explicitly (for example, "Assumed version 4.2.0 - correct?")
 
@@ -339,7 +353,10 @@ rm "<the exact path printed above>"
 ```
 
 **Default Assignee:**
-By default, issues requiring triage are assigned to `jordanpadams`. Users can override this by setting the `PDS_ISSUE_ASSIGNEE` environment variable or by using the `--assignee` flag.
+By default, issues requiring triage are assigned to `jordanpadams`. If the user names a different assignee in the planning questions (Section 1a), pass that login to `--assignee` instead. Otherwise users can override the default by setting the `PDS_ISSUE_ASSIGNEE` environment variable.
+
+**Planning Labels:**
+Append the build label (for example `B19.1`) and/or `sprint-backlog` to the `--label` list of any command below when the user chose them. For I&T Bug Reports, replace the `B15.1` shown in the example with the build label the user chose; if none was chosen, omit it. Tasks and Release Themes have no default assignee; add `--assignee` only if the user named one.
 
 **Setting the Issue Type:**
 

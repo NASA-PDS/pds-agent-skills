@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **creating-pds-issues** now iterates with the user before and after drafting, and keeps issues short
   - New Section 1a asks numbered follow-up questions until required fields are specific, never inventing missing detail, and checks for duplicate issues first
   - Section 1a checks, using the target repository's context, whether a Task is really a Bug or Feature Request and proposes the better type
+  - Section 1a asks whether to assign a specific build (`B<number>` label, offered from the repo's existing build labels), a specific assignee, and whether to add the issue to the current sprint (`sprint-backlog` label)
   - New Section 2a requires the user to approve the full draft (title, labels, body, assumptions) before the issue is created; Tasks skip this approval
   - Section 2 adds length limits: 1-3 sentence description fields, one action per reproduction step, no log dumps
 - **generating-accomplishments** now groups output by the PDC accounts used in the HQ bi-weekly report: Platform Engineering, Node Support and CloudOps, plus Cybersecurity
