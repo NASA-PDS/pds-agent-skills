@@ -1,0 +1,23 @@
+Period,Type,Increment,Start,End,Weeks,Notes
+19.4,Sprint,19.A,"Fri Nov 20, 2026","Thu Dec 10, 2026",3,Current sprint
+19.5,Sprint,19.A,"Fri Dec 11, 2026","Thu Dec 31, 2026",3,"19.B pre-planning Phase 1 (look back, set up) Dec 11–18"
+19.6,Sprint,19.A,"Fri Jan 1, 2027","Thu Jan 21, 2027",3,"Last sprint of 19.A. Context pack Jan 5; draft reviews Jan 12–14; pilot planning event Tue–Wed Jan 19–20"
+19.7,Sprint,19.B,"Fri Jan 22, 2027","Thu Feb 11, 2027",3,"19.B starts; readout by Jan 28"
+19.8,Sprint,19.B,"Fri Feb 12, 2027","Thu Mar 4, 2027",3,
+19.9,Sprint,19.B,"Fri Mar 5, 2027","Thu Mar 25, 2027",3,"Mid-increment check ~Mar 5; release candidate mid-March; SCR freeze Mar 25"
+19.10,Sprint,19.B,"Fri Mar 26, 2027","Thu Apr 15, 2027",3,"20.A pre-planning runs alongside; B19 dev freeze Apr 15"
+Planning week,Planning week,,"Fri Apr 16, 2027","Thu Apr 22, 2027",1,"19.B increment review Fri Apr 16; release candidates and test deployment; 20.A planning Tue–Wed Apr 20–21"
+20.1,Sprint,20.A,"Fri Apr 23, 2027","Thu May 13, 2027",3,"20.A starts; B19 I&T sprint 1 (node and system test); readout by Apr 29"
+20.2,Sprint,20.A,"Fri May 14, 2027","Thu Jun 3, 2027",3,"B19 I&T sprint 2 (fixes, DDR)"
+B19 release week,Release week,20.A,"Fri May 28, 2027","Thu Jun 3, 2027",1,"Last week of 20.2; B19 system release ~Thu Jun 3"
+20.3,Sprint,20.A,"Fri Jun 4, 2027","Thu Jun 24, 2027",3,Mid-increment check ~Jun 4
+20.4,Sprint,20.A,"Fri Jun 25, 2027","Thu Jul 15, 2027",3,Light re-plan prep Jul 9–15
+Planning week,Planning week,,"Fri Jul 16, 2027","Thu Jul 22, 2027",1,"20.A increment review Fri Jul 16; 20.B re-plan Tue Jul 20"
+20.5,Sprint,20.B,"Fri Jul 23, 2027","Thu Aug 12, 2027",3,20.B starts
+20.6,Sprint,20.B,"Fri Aug 13, 2027","Thu Sep 2, 2027",3,
+20.7,Sprint,20.B,"Fri Sep 3, 2027","Thu Sep 23, 2027",3,"Mid-increment check ~Sep 3; SCR freeze ~Sep 23"
+20.8,Sprint,20.B,"Fri Sep 24, 2027","Thu Oct 14, 2027",3,"Crosses Oct 1 (FY); 21.A pre-planning runs alongside; B20 dev freeze Oct 14"
+Planning week,Planning week,,"Fri Oct 15, 2027","Thu Oct 21, 2027",1,"20.B increment review Fri Oct 15; release candidates; 21.A planning Tue–Wed Oct 19–20"
+21.1,Sprint,21.A,"Fri Oct 22, 2027","Thu Nov 11, 2027",3,B20 I&T sprint 1
+21.2,Sprint,21.A,"Fri Nov 12, 2027","Thu Dec 2, 2027",3,B20 I&T sprint 2 and DDR
+B20 release week,Release week,21.A,"Fri Nov 26, 2027","Thu Dec 2, 2027",1,"Last week of 21.2; B20 system release ~Thu Dec 2"
