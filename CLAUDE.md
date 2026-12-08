@@ -130,6 +130,35 @@ Security vulnerability workflow automation for NASA PDS (SonarCloud + Dependabot
 - Tracks token usage in metrics
 - Helper scripts: `scripts/check-fix-prs.mjs`, `scripts/check-tracked-issues.mjs`, `scripts/dismiss-alerts.mjs`
 
+#### Release theme scheduling skills
+
+Monthly status review of Release Themes on a build's GitHub Project (for example NASA-PDS project 34). Start date and Target date are **organization issue fields** (read with `issueFieldValues`), not project fields. Themes are issues of Issue Type `Theme`. The skills form a pipeline; the first three are read-only or write local files only.
+
+**9. collecting-theme-status** - Collects open themes whose Start date has passed, the recursive sub-issue tree, linked PRs, and prior `📆 MM/YYYY status:` comments to JSON
+- Helper script: `scripts/collect-theme-status.mjs`
+- Requires `GITHUB_TOKEN` with `read:project` and Node.js v18+
+
+**10. analyzing-theme-schedule** - First-pass verdict per theme (complete, on-schedule, at-risk, overdue, needs-human), PR insight, links, suggested new Target date on a sprint boundary
+- Fans out one subagent per theme at run time (no agent definition file)
+- Helper script: `scripts/sprint-info.mjs`
+
+**11. drafting-theme-status-comments** - Drafts close-out, on-schedule, or delayed (Why/Impact template) comments as local files
+- Status month rule: day 25 or later is the current month, day 10 or earlier is the previous month, otherwise ask
+- Unresolved `[HUMAN: ...]` placeholders mean a draft is not ready to post
+
+**12. walking-through-theme-reviews** - Walks the user through each theme needing a decision (overdue, at-risk, needs-dates, needs-human) one at a time with links, evidence and a suggested action; records `decisions.json`
+- Writes nothing to GitHub and never marks a decision approved
+- Helper script: `scripts/refresh-theme-state.mjs` (live state before each card; themes can be closed or re-dated while a review is under way)
+- Rules: every question carries full URLs; not-started themes get a new Start/Target; dates that fall in the current statusing window require a status comment; assignee activity (`analyzing-theme-schedule/scripts/assignee-activity.mjs`) suggests the likely Why
+
+**13. posting-theme-status-comments** - Applies the user's approved decisions: posts the `📆` comment, sets Start/Target date issue fields, closes completed themes
+- Dry run by default; `--apply` writes only `approved: true` decisions; `--only` limits to one theme; mutations are limited to `addComment`, `closeIssue`, `setIssueFieldValue`
+- Helper script: `scripts/post-theme-status.mjs`
+
+`analyzing-theme-schedule` also ships `scripts/build-review-report.mjs`, which merges the per-theme verdict files into the report.
+
+Shared: `shared-resources/sprint-schedule.mjs` + `pds-sprint-schedule.csv` (PDS EN sprint calendar, extended past the last CSV row; tests in `test-sprint-schedule.mjs`).
+
 **Note:** Additional experimental/deprecated skills may be found in `backup/` directory.
 
 ## Shared Resources

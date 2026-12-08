@@ -1,5 +1,77 @@
 {
   "skills": {
+    "analyzing-theme-schedule": {
+      "name": "analyzing-theme-schedule",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 9948
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "assignee-activity.mjs",
+              "type": "file",
+              "path": "scripts/assignee-activity.mjs",
+              "size": 6788
+            },
+            {
+              "name": "build-review-report.mjs",
+              "type": "file",
+              "path": "scripts/build-review-report.mjs",
+              "size": 12816
+            },
+            {
+              "name": "sprint-info.mjs",
+              "type": "file",
+              "path": "scripts/sprint-info.mjs",
+              "size": 3253
+            },
+            {
+              "name": "test-build-review-report.mjs",
+              "type": "file",
+              "path": "scripts/test-build-review-report.mjs",
+              "size": 6827
+            }
+          ],
+          "fileCount": 4
+        }
+      ],
+      "fileCount": 5
+    },
+    "collecting-theme-status": {
+      "name": "collecting-theme-status",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 4602
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "collect-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/collect-theme-status.mjs",
+              "size": 23331
+            }
+          ],
+          "fileCount": 1
+        }
+      ],
+      "fileCount": 2
+    },
     "creating-pds-issues": {
       "name": "creating-pds-issues",
       "type": "directory",
@@ -22,7 +94,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 20508
+          "size": 28373
         },
         {
           "name": "resources",
@@ -239,7 +311,7 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 23856
+          "size": 28309
         },
         {
           "name": "scripts",
@@ -253,16 +325,69 @@
               "size": 19873
             },
             {
+              "name": "check-tracked-issues.mjs",
+              "type": "file",
+              "path": "scripts/check-tracked-issues.mjs",
+              "size": 12968
+            },
+            {
               "name": "dismiss-alerts.mjs",
               "type": "file",
               "path": "scripts/dismiss-alerts.mjs",
               "size": 5956
             }
           ],
+          "fileCount": 3
+        }
+      ],
+      "fileCount": 4
+    },
+    "drafting-theme-status-comments": {
+      "name": "drafting-theme-status-comments",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 4619
+        },
+        {
+          "name": "resources",
+          "type": "directory",
+          "path": "resources",
+          "children": [
+            {
+              "name": "comment-templates.md",
+              "type": "file",
+              "path": "resources/comment-templates.md",
+              "size": 2622
+            }
+          ],
+          "fileCount": 1
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "build-comments.mjs",
+              "type": "file",
+              "path": "scripts/build-comments.mjs",
+              "size": 4310
+            },
+            {
+              "name": "test-build-comments.mjs",
+              "type": "file",
+              "path": "scripts/test-build-comments.mjs",
+              "size": 2405
+            }
+          ],
           "fileCount": 2
         }
       ],
-      "fileCount": 3
+      "fileCount": 4
     },
     "generating-accomplishments": {
       "name": "generating-accomplishments",
@@ -328,6 +453,39 @@
       ],
       "fileCount": 5
     },
+    "posting-theme-status-comments": {
+      "name": "posting-theme-status-comments",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 4606
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "post-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/post-theme-status.mjs",
+              "size": 24711
+            },
+            {
+              "name": "test-post-theme-status.mjs",
+              "type": "file",
+              "path": "scripts/test-post-theme-status.mjs",
+              "size": 13718
+            }
+          ],
+          "fileCount": 2
+        }
+      ],
+      "fileCount": 3
+    },
     "shared-resources": {
       "name": "shared-resources",
       "type": "directory",
@@ -339,19 +497,37 @@
           "size": 16436
         },
         {
+          "name": "pds-sprint-schedule.csv",
+          "type": "file",
+          "path": "pds-sprint-schedule.csv",
+          "size": 2452
+        },
+        {
           "name": "products-config.mjs",
           "type": "file",
           "path": "products-config.mjs",
           "size": 3559
         },
         {
+          "name": "sprint-schedule.mjs",
+          "type": "file",
+          "path": "sprint-schedule.mjs",
+          "size": 8917
+        },
+        {
           "name": "test-products-config.mjs",
           "type": "file",
           "path": "test-products-config.mjs",
           "size": 2605
+        },
+        {
+          "name": "test-sprint-schedule.mjs",
+          "type": "file",
+          "path": "test-sprint-schedule.mjs",
+          "size": 5514
         }
       ],
-      "fileCount": 3
+      "fileCount": 6
     },
     "sonarcloud-security-exporting": {
       "name": "sonarcloud-security-exporting",
@@ -530,6 +706,33 @@
         }
       ],
       "fileCount": 3
+    },
+    "walking-through-theme-reviews": {
+      "name": "walking-through-theme-reviews",
+      "type": "directory",
+      "children": [
+        {
+          "name": "SKILL.md",
+          "type": "file",
+          "path": "SKILL.md",
+          "size": 7690
+        },
+        {
+          "name": "scripts",
+          "type": "directory",
+          "path": "scripts",
+          "children": [
+            {
+              "name": "refresh-theme-state.mjs",
+              "type": "file",
+              "path": "scripts/refresh-theme-state.mjs",
+              "size": 7623
+            }
+          ],
+          "fileCount": 1
+        }
+      ],
+      "fileCount": 2
     }
   },
   "mcp-servers": {}

@@ -170,6 +170,86 @@
         "iac",
         "pds"
       ]
+    },
+    {
+      "name": "collecting-theme-status",
+      "description": "Collect the data needed to status PDS Release Themes on a GitHub Project (v2) roadmap - open themes, Start/Target date issue fields, the full sub-issue tree, linked pull requests, and prior status comments. Read-only. Use when the user wants to review or status the current build's release themes, check theme progress against Target dates, or start the monthly schedule review.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/collecting-theme-status"
+      ],
+      "keywords": [
+        "release-theme",
+        "schedule",
+        "github-projects",
+        "status",
+        "pds"
+      ]
+    },
+    {
+      "name": "analyzing-theme-schedule",
+      "description": "Review collected PDS Release Theme data and give a first-pass schedule verdict for each theme (complete, on schedule, at risk, overdue, needs human), with evidence, pull request insight, direct links, and a suggested new Target date on a sprint boundary. Read-only. Use after collecting-theme-status, or when the user asks whether release themes will hit their Target dates or how close open work is to finishing.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/analyzing-theme-schedule"
+      ],
+      "keywords": [
+        "release-theme",
+        "schedule",
+        "sprint",
+        "risk",
+        "pds"
+      ]
+    },
+    {
+      "name": "drafting-theme-status-comments",
+      "description": "Draft the monthly status comment for each PDS Release Theme - close-out, \"In work on schedule\", or \"delayed X sprints\" with the Why/Impact template - from the verdicts produced by analyzing-theme-schedule. Writes drafts to local files only. Use when the user wants to draft, prepare, or review release theme status comments.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/drafting-theme-status-comments"
+      ],
+      "keywords": [
+        "release-theme",
+        "status",
+        "comments",
+        "schedule",
+        "pds"
+      ]
+    },
+    {
+      "name": "walking-through-theme-reviews",
+      "description": "Walk the user through each Release Theme that needs a decision, one at a time, with links, evidence and a suggested action, then record the user's decisions to decisions.json for drafting and posting. Use after analyzing-theme-schedule, when the user wants to review themes one by one, make status decisions, or prepare to update and comment on theme issues.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/walking-through-theme-reviews"
+      ],
+      "keywords": [
+        "release-theme",
+        "review",
+        "decisions",
+        "schedule",
+        "pds"
+      ]
+    },
+    {
+      "name": "posting-theme-status-comments",
+      "description": "Apply the user's approved Release Theme status decisions to GitHub: post the status comment, set Start and Target date issue fields, and close completed themes. Dry run by default; writes only approved decisions, one theme at a time on request. Use after the user has reviewed drafted comments and asked to post or apply them.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/posting-theme-status-comments"
+      ],
+      "keywords": [
+        "release-theme",
+        "status",
+        "github",
+        "schedule",
+        "pds"
+      ]
     }
   ]
 }
