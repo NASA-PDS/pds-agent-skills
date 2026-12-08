@@ -90,8 +90,52 @@ test('validation rejects each bad case', () => {
   assert.match(bad({ action: 'set-dates', commentBody: undefined })[0], /requires newStartDate/);
   assert.match(bad({ action: 'set-dates', newTargetDate: '2026-13-45' })[0], /valid YYYY-MM-DD/);
   assert.match(bad({ action: 'set-dates', newStartDate: '12/01/2026' })[0], /valid YYYY-MM-DD/);
-  assert.match(bad({ action: 'set-dates', newStartDate: '2027-01-01', newTargetDate: '2026-12-01' })[0], /after newTargetDate/);
+  assert.match(bad({ action: 'set-dates', newStartDate: '2027-12-01', newTargetDate: SPRINT_END })[0], /after newTargetDate/);
+  assert.match(bad({ action: 'set-dates', newTargetDate: NON_SPRINT_END })[0], /not a sprint end/);
+  assert.deepEqual(bad({ action: 'set-dates', newTargetDate: NON_SPRINT_END }, { allowNonSprintEnd: true }), []);
   assert.match(validateDecisions(file([dec({}), dec({})]))[0], /duplicate/);
+});
+
+test('a Target-only change is checked against the live Start date', async () => {
+  const t = fakeTransport({ issues: { [T1]: { start: '2027-06-01', target: '2027-07-01' } } });
+  const f = file([dec({ action: 'set-dates', newTargetDate: SPRINT_END, commentBody: null })]);
+  const p = await plan(f, t, { apply: true });
+  assert.match(p.errors[0], /is after effective target date/);
+});
+
+test('any GraphQL error on a mutation fails it (only reads tolerate partial errors)', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    data: { addComment: null }, errors: [{ type: 'FORBIDDEN', message: 'nope' }]
+  }), { status: 200 });
+  try {
+    const { createTransport } = await import('./post-theme-status.mjs');
+    const transport = createTransport('t');
+    await assert.rejects(() => transport.mutate(ADD_COMMENT, { input: { subjectId: 'x', body: 'y' } }), /GraphQL error/);
+    const read = await transport.query('query { viewer { login } }');
+    assert.equal(read.partialErrors.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('status comment is found by paging back through older comments', async () => {
+  const base = fakeTransport({ issues: { [T1]: ISSUES[T1] } });
+  const older = { body: `📆 ${MONTH} status: earlier`, url: 'https://old' };
+  const transport = {
+    ...base,
+    async query(text, vars) {
+      if (/comments\(last: 100, before/.test(text)) {
+        return { data: { node: { comments: { pageInfo: { hasPreviousPage: false }, nodes: [older] } } } };
+      }
+      const res = await base.query(text, vars);
+      const issue = res.data.repository?.issue;
+      if (issue) issue.comments.pageInfo = { hasPreviousPage: true, startCursor: 'c1' };
+      return res;
+    }
+  };
+  const live = await fetchLiveState(transport, file([dec({})]));
+  assert.ok(live.issues[T1].comments.some((c) => c.url === 'https://old'));
 });
 
 // ---- planning / dry run ----

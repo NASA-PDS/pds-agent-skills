@@ -155,3 +155,15 @@ test('unmatched theme is reported, not fatal', () => {
   assert.equal(r.merged.length, 1);
   assert.match(fs.readFileSync(r.mdPath, 'utf8'), /no matching theme: `v1.json`/);
 });
+
+test('analyzable themes with no verdict file are reported as missing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verdicts-'));
+  const collectorPath = path.join(dir, 'collector.json');
+  fs.writeFileSync(collectorPath, JSON.stringify(collector));
+  const verdictsDir = path.join(dir, 'v');
+  fs.mkdirSync(verdictsDir);
+  const result = run(collectorPath, verdictsDir, path.join(dir, 'out'), '2026-12-04');
+  // in-scope themes 1,2,3,4,6 plus undated themes 5 and 9 (each has a closed sub-issue); not-started and undated-no-closed (7, 8) are excluded
+  assert.deepEqual(result.missing.map((t) => t.number).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 9]);
+  assert.match(fs.readFileSync(result.mdPath, 'utf8'), /have no verdict file/);
+});

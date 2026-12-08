@@ -71,7 +71,9 @@ async function graphql(token, query, variables) {
   throw new ActivityError('GitHub API unavailable after 3 attempts');
 }
 
-const SEARCH = `query($q:String!){ search(query:$q, type:ISSUE, first:50){ nodes{ ... on Issue {
+const MAX_PAGES = 10; // 500 closed issues per assignee; beyond that the result is flagged truncated
+
+const SEARCH = `query($q:String!, $cursor:String){ search(query:$q, type:ISSUE, first:50, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ ... on Issue {
   title url closedAt stateReason repository{nameWithOwner} labels(first:15){nodes{name}} issueType{name} } } } }`;
 
 function classify(node) {
@@ -116,8 +118,18 @@ async function main() {
       const cacheKey = `${login}|${since}`;
       if (!cache.has(cacheKey)) {
         const q = `org:${org} assignee:${login} is:issue is:closed closed:>=${since} sort:updated-desc`;
-        const out = await graphql(token, SEARCH, { q });
-        const items = (out.search.nodes ?? []).filter((n) => n && n.url).map(classify);
+        const items = [];
+        let cursor = null;
+        let truncated = false;
+        for (let page = 1; ; page++) {
+          const out = await graphql(token, SEARCH, { q, cursor });
+          items.push(...(out.search.nodes ?? []).filter((n) => n && n.url).map(classify));
+          if (!out.search.pageInfo?.hasNextPage) break;
+          if (page >= MAX_PAGES) { truncated = true; break; }
+          cursor = out.search.pageInfo.endCursor;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        if (truncated) console.error(`Warning: ${login} has more than ${MAX_PAGES * 50} closed issues since ${since}; list truncated`);
         cache.set(cacheKey, items);
         await new Promise((r) => setTimeout(r, 200));
       }

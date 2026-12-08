@@ -19,7 +19,7 @@ cd <skill-directory>
 node scripts/build-comments.mjs <decisions.json> --style full   # or --style short
 ```
 
-`--style full` uses the Why/Impact template; `--style short` writes one or two sentences. A delay with no `why` or `impact` gets a `[HUMAN: ...]` placeholder, which blocks posting. Show the user the resulting comment text for every theme before moving to `posting-theme-status-comments`.
+The helper writes each `commentBody` into `decisions.json` itself and creates no per-theme files; `decisions.json` is the single source of truth, so edit `commentBody` there. The per-theme draft files in Step 3 are for the path without a walkthrough. `--style full` uses the Why/Impact template; `--style short` writes one or two sentences. A delay with no `why` or `impact` gets a `[HUMAN: ...]` placeholder, which blocks posting. Show the user the resulting comment text for every theme before moving to `posting-theme-status-comments`.
 
 ## Execution Steps
 

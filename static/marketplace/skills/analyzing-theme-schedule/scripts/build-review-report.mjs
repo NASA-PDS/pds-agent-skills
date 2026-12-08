@@ -16,6 +16,8 @@
  *
  * Validation problems in verdict files are warnings on stderr and never fail the run.
  * Verdict files whose theme is not in the collector are reported and skipped.
+ * Analyzable collector themes (in-scope, or undated with a closed sub-issue) that have no
+ * verdict are listed in the report and on stderr, and the process exits with code 2.
  * Security: reads local files only; makes no network calls.
  */
 
@@ -148,11 +150,20 @@ function notAnalyzed(collector) {
   };
 }
 
+/** Collector themes that should have a verdict (in scope, or undated with a closed sub-issue) but have none. */
+export function findMissingVerdicts(collector, merged) {
+  const have = new Set(merged.map((m) => themeKey(m.theme.repo, m.theme.number)));
+  return (collector.themes ?? []).filter((t) => {
+    const analyzable = t.bucket === 'in-scope' || (t.bucket === 'missing-start-date' && (t.subIssueSummary?.completed ?? 0) >= 1);
+    return analyzable && !have.has(themeKey(t.repo, t.number));
+  });
+}
+
 function nameList(themes) {
   return themes.map((t) => `[${t.repo}#${t.number}](${t.url})`).join(', ');
 }
 
-export function buildMarkdown(collector, merged, unmatched, projectLabel, today) {
+export function buildMarkdown(collector, merged, unmatched, projectLabel, today, missing = []) {
   const meta = collector.exportMetadata?.project ?? {};
   const lines = [];
   const title = meta.title ? `${meta.title} ` : '';
@@ -178,6 +189,9 @@ export function buildMarkdown(collector, merged, unmatched, projectLabel, today)
   );
   if (unmatched.length) {
     lines.push(`Verdict files with no matching theme: ${unmatched.map((f) => `\`${f}\``).join(', ')}.`, '');
+  }
+  if (missing.length) {
+    lines.push(`**WARNING: ${missing.length} theme(s) that should have been analyzed have no verdict file and are NOT in this report:** ${nameList(missing)}.`, '');
   }
 
   // 2. Needs your decision
@@ -274,8 +288,9 @@ export function run(collectorPath, verdictsDir, outputDir, today) {
   const jsonPath = path.join(outputDir, `theme-verdicts-${projectLabel}-${day}.json`);
   const mdPath = path.join(outputDir, `theme-review-${projectLabel}-${day}.md`);
   fs.writeFileSync(jsonPath, `${JSON.stringify(merged, null, 2)}\n`);
-  fs.writeFileSync(mdPath, buildMarkdown(collector, merged, unmatched, projectLabel, day));
-  return { jsonPath, mdPath, merged, unmatched, warnings };
+  const missing = findMissingVerdicts(collector, merged);
+  fs.writeFileSync(mdPath, buildMarkdown(collector, merged, unmatched, projectLabel, day, missing));
+  return { jsonPath, mdPath, merged, unmatched, warnings, missing };
 }
 
 function main() {
@@ -283,8 +298,10 @@ function main() {
   const result = run(collectorPath, verdictsDir, outputDir);
   for (const w of result.warnings) console.error(`Warning: ${w}`);
   for (const u of result.unmatched) console.error(`Unmatched verdict file (theme not in collector): ${u}`);
+  for (const t of result.missing) console.error(`MISSING verdict for ${t.repo}#${t.number}: no verdict file was written for this theme`);
   console.log(`Wrote ${result.jsonPath}`);
   console.log(`Wrote ${result.mdPath}`);
+  if (result.missing.length) process.exitCode = 2;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

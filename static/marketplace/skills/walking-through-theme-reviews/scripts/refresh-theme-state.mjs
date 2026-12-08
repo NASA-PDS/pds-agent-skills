@@ -51,22 +51,43 @@ function getToken() {
   }
 }
 
-async function graphql(token, query) {
+async function graphql(token, query, variables = {}) {
   if (/^\s*mutation\b/i.test(query)) throw new RefreshError('Refusing to send a mutation: this tool is read-only');
   const res = await fetch('https://api.github.com/graphql', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'User-Agent': 'pds-agent-skills-refresh-theme-state' },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({ query, variables }),
   });
   const json = await res.json();
   if (!json.data) throw new RefreshError((json.errors ?? []).map((e) => e.message).join('; ') || `HTTP ${res.status}`);
   return json.data;
 }
 
-const FIELDS = `state closedAt updatedAt url
+const FIELDS = `id state closedAt updatedAt url
   issueFieldValues(first:20){ nodes{ ... on IssueFieldDateValue{ field{ ... on IssueFieldDate{ name } } value } } }
   subIssuesSummary{ total completed }
-  comments(last:5){ nodes{ createdAt body url } }`;
+  comments(last:50){ pageInfo{ hasPreviousPage startCursor } nodes{ createdAt body url } }`;
+
+const OLDER_COMMENTS = `query($id:ID!, $before:String){ node(id:$id){ ... on Issue {
+  comments(last:100, before:$before){ pageInfo{ hasPreviousPage startCursor } nodes{ createdAt body url } } } } }`;
+
+const isStatus = (c) => c && typeof c.body === 'string' && c.body.trim().startsWith('📆');
+
+/** Latest "📆" status comment: newest page first, paging back only while none has been found. */
+async function latestStatusComment(token, issue) {
+  let nodes = issue.comments?.nodes ?? [];
+  let page = issue.comments?.pageInfo;
+  for (;;) {
+    const found = nodes.filter(isStatus).at(-1);
+    if (found) return found;
+    if (!page?.hasPreviousPage) return null;
+    const data = await graphql(token, OLDER_COMMENTS, { id: issue.id, before: page.startCursor });
+    const conn = data.node?.comments;
+    if (!conn) return null;
+    nodes = conn.nodes ?? [];
+    page = conn.pageInfo;
+  }
+}
 
 function parseRef(ref) {
   const m = /^([^/]+)\/([^#]+)#(\d+)$/.exec(ref);
@@ -103,12 +124,11 @@ async function main() {
       return `r${j}: repository(owner:"${owner}", name:"${repo}"){ issue(number:${number}){ ${FIELDS} } }`;
     }).join('\n');
     const data = await graphql(token, `query{ ${body} }`);
-    chunk.forEach((ref, j) => {
+    for (const [j, ref] of chunk.entries()) {
       const issue = data[`r${j}`]?.issue;
       const snap = byRef.get(ref);
-      if (!issue) { out.push({ theme: ref, error: 'not found or no access' }); return; }
-      const statusComments = (issue.comments?.nodes ?? []).filter((c) => c.body.trim().startsWith('📆'));
-      const last = statusComments.at(-1) ?? null;
+      if (!issue) { out.push({ theme: ref, error: 'not found or no access' }); continue; }
+      const last = await latestStatusComment(token, issue);
       const start = dateField(issue, 'Start date');
       const target = dateField(issue, 'Target date');
       const changes = [];
@@ -135,7 +155,7 @@ async function main() {
         lastStatusComment: last ? { createdAt: last.createdAt, body: last.body.trim(), url: last.url } : null,
         changes,
       });
-    });
+    }
   }
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }

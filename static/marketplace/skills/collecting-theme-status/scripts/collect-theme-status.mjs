@@ -95,7 +95,8 @@ function validateArgs() {
   }
   const owner = typeof flags.owner === 'string' ? flags.owner : 'NASA-PDS';
   const today = typeof flags.today === 'string' ? flags.today : localDate();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(today))) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(today)) ||
+      new Date(`${today}T00:00:00Z`).toISOString().slice(0, 10) !== today) {
     throw new UsageError(`--today must be YYYY-MM-DD, got "${today}"`);
   }
   const maxDepth = flags['max-depth'] === undefined ? 3 : Number(flags['max-depth']);
@@ -222,7 +223,7 @@ const SUB_ISSUE_FIELDS = `
   repository { nameWithOwner }
   assignees(first: 5) { nodes { login } }
   subIssuesSummary { total }
-  closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
+  closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { pageInfo { hasNextPage } nodes { ${PR_FIELDS} } }
   projectItems(first: 10) {
     nodes {
       project { number }
@@ -258,7 +259,19 @@ query($id: ID!) {
         }
       }
       subIssuesSummary { total completed percentCompleted }
-      comments(last: 15) { nodes { author { login } createdAt body url } }
+    }
+  }
+}`;
+
+// Every comment is read (oldest first) so an old status comment is never missed
+const COMMENTS_QUERY = `
+query($id: ID!, $cursor: String) {
+  node(id: $id) {
+    ... on Issue {
+      comments(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { author { login } createdAt body url }
+      }
     }
   }
 }`;
@@ -331,6 +344,7 @@ function normalizeSubIssue(node, depth, parentNumber) {
   }
   const closing = (node.closedByPullRequestsReferences?.nodes || []).filter(Boolean)
     .map(pr => normalizePr(pr, 'closes'));
+  const closingTruncated = node.closedByPullRequestsReferences?.pageInfo?.hasNextPage === true;
   const onBoard = (node.projectItems?.nodes || []).find(pi => pi?.project?.number === projectNumber);
   return {
     number: node.number,
@@ -347,6 +361,7 @@ function normalizeSubIssue(node, depth, parentNumber) {
     depth,
     parentNumber,
     linkedPullRequests: closing,
+    linkedPullRequestsTruncated: closingTruncated,
     _children: node.subIssuesSummary?.total ?? 0,
     _closing: node.state === 'OPEN',
     _id: node.id
@@ -391,13 +406,15 @@ async function fetchSubIssueTree(parentId, parentNumber, depth, out) {
         console.error(`\n⚠️  Sub-issue query failed at page size ${size} (${err.message.slice(0, 80)}); retrying smaller`);
       }
     }
-    const { data, partialErrors } = result;
+    const { data } = result;
     const conn = data.node?.subIssues;
-    if (!conn) break;
+    if (!conn) {
+      // Tolerated NOT_FOUND/FORBIDDEN: the children exist (the summary said so) but cannot be read
+      (out.unreadableParents ||= []).push(parentNumber);
+      break;
+    }
     for (const n of conn.nodes) {
-      const sub = normalizeSubIssue(n, depth, parentNumber);
-      if (sub.inaccessible && partialErrors.length === 0) sub.inaccessible = true;
-      direct.push(sub);
+      direct.push(normalizeSubIssue(n, depth, parentNumber));
     }
     await attachReferencingPrs(direct.filter(d => d._closing && d._id));
     cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
@@ -412,18 +429,42 @@ async function fetchSubIssueTree(parentId, parentNumber, depth, out) {
   }
 }
 
-function summarizeLeaves(subIssues) {
-  const leaves = subIssues.filter(s => s._children === 0 || s.depth >= maxDepth);
+function summarizeLeaves(subIssues, unreadableParents = []) {
   const hasKids = new Set(subIssues.filter(s => s.parentNumber !== null).map(s => `${s.repo}|${s.parentNumber}`));
-  const real = leaves.filter(s => !(s._children > 0 && hasKids.has(`${s.repo}|${s.number}`)));
-  const total = real.length;
-  const completed = real.filter(s => s.state === 'CLOSED').length;
-  const closedNotPlanned = real.filter(s => s.state === 'CLOSED' && s.stateReason === 'NOT_PLANNED').length;
-  const open = real.filter(s => s.state === 'OPEN').length;
+  // A branch cut off at maxDepth (or whose children could not be read) has unknown work below it
+  const isTruncated = s => s._children > 0 && !hasKids.has(`${s.repo}|${s.number}`);
+  const leaves = subIssues.filter(s => s._children === 0 || isTruncated(s));
+  const truncated = leaves.filter(isTruncated);
+  const total = leaves.length;
+  // Truncated parents and inaccessible items are unknown, never complete
+  const completed = leaves.filter(s => s.state === 'CLOSED' && !isTruncated(s)).length;
+  const closedNotPlanned = leaves.filter(s => s.state === 'CLOSED' && s.stateReason === 'NOT_PLANNED' && !isTruncated(s)).length;
+  const open = leaves.filter(s => s.state === 'OPEN' && !isTruncated(s)).length;
+  const unknown = total - completed - open;
   return {
-    total, completed, open, closedNotPlanned,
+    total, completed, open, closedNotPlanned, unknown,
+    truncatedBranches: truncated.length + unreadableParents.length,
+    inaccessible: subIssues.filter(s => s.inaccessible).length,
     percentCompleted: total === 0 ? 0 : Math.round((completed / total) * 100)
   };
+}
+
+/** Fetch every comment of an issue (paginated) and keep the "📆" status comments. */
+async function fetchPriorStatusComments(issueId) {
+  const found = [];
+  let cursor = null;
+  do {
+    const { data } = await graphql(COMMENTS_QUERY, { id: issueId, cursor });
+    const conn = data.node?.comments;
+    if (!conn) break;
+    for (const cm of conn.nodes || []) {
+      if (cm && typeof cm.body === 'string' && cm.body.trim().startsWith(PRIOR_STATUS_PREFIX)) {
+        found.push({ author: cm.author?.login ?? null, createdAt: cm.createdAt, url: cm.url, body: cm.body });
+      }
+    }
+    cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+  } while (cursor);
+  return found;
 }
 
 async function collectTheme(item, projectStatus, sprintTitle) {
@@ -447,12 +488,10 @@ async function collectTheme(item, projectStatus, sprintTitle) {
   if ((issue.subIssuesSummary?.total ?? 0) > 0) {
     await fetchSubIssueTree(c.id, c.number, 1, subIssuesRaw);
   }
-  const summary = summarizeLeaves(subIssuesRaw);
+  const summary = summarizeLeaves(subIssuesRaw, subIssuesRaw.unreadableParents || []);
   const subIssues = subIssuesRaw.map(({ _children, _closing, _refsDone, _id, ...rest }) => rest);
 
-  const priorStatusComments = (issue.comments?.nodes || [])
-    .filter(cm => cm && typeof cm.body === 'string' && cm.body.trim().startsWith(PRIOR_STATUS_PREFIX))
-    .map(cm => ({ author: cm.author?.login ?? null, createdAt: cm.createdAt, url: cm.url, body: cm.body }));
+  const priorStatusComments = await fetchPriorStatusComments(c.id);
 
   const bucket = !startDate ? 'missing-start-date' : (startDate < today ? 'in-scope' : 'not-started');
   const daysSinceStart = startDate ? daysBetween(startDate, today) : null;
@@ -460,7 +499,9 @@ async function collectTheme(item, projectStatus, sprintTitle) {
 
   const flags = [];
   if (!targetDate) flags.push('no-target-date');
-  if (summary.total === 0) flags.push('no-subissues');
+  if (summary.total === 0 && (issue.subIssuesSummary?.total ?? 0) === 0) flags.push('no-subissues');
+  if (summary.unknown > 0 || summary.truncatedBranches > 0) flags.push('incomplete-subissue-data');
+  if (subIssues.some(s => s.linkedPullRequestsTruncated)) flags.push('linked-prs-truncated');
   if (targetDate && targetDate < today) flags.push('overdue');
   const month = today.slice(0, 7);
   if (priorStatusComments.some(cm => cm.createdAt.slice(0, 7) === month)) flags.push('prior-status-this-month');
@@ -544,7 +585,7 @@ async function main() {
   writeFileSync(outputFile, JSON.stringify(output, null, 2));
 
   const overdue = themes.filter(t => t.flags.includes('overdue'));
-  const allDone = themes.filter(t => t.subIssueSummary.total > 0 && t.subIssueSummary.open === 0);
+  const allDone = themes.filter(t => t.subIssueSummary.total > 0 && t.subIssueSummary.open === 0 && t.subIssueSummary.unknown === 0);
   console.log('\n✅ Collection complete!');
   console.log(`   Output: ${outputFile}`);
   console.log(`   Open themes: ${themes.length} (in-scope ${output.exportMetadata.counts.inScope}, not-started ${output.exportMetadata.counts.notStarted}, missing-start-date ${output.exportMetadata.counts.missingStartDate})`);

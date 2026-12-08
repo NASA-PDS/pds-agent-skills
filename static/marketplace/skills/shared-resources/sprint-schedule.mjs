@@ -40,7 +40,17 @@ export class SprintScheduleError extends Error {
 const toMs = (iso) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) throw new SprintScheduleError(`Invalid date (expected YYYY-MM-DD): ${iso}`);
-  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  // Date.UTC normalizes impossible dates (2026-02-31 -> 2026-03-03); reject them
+  if (new Date(ms).toISOString().slice(0, 10) !== iso) {
+    throw new SprintScheduleError(`Invalid calendar date: ${iso}`);
+  }
+  return ms;
+};
+
+/** True when `iso` is a real calendar date written as YYYY-MM-DD. */
+export const isValidIsoDate = (iso) => {
+  try { toMs(iso); return true; } catch { return false; }
 };
 const fromMs = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const addDays = (iso, days) => fromMs(toMs(iso) + days * DAY_MS);

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   loadSchedule, buildCalendar, getCalendar, parseCsv, dayOfWeek, addDays,
   sprintOnOrAfter, sprintContaining, sprintEnd, sprintIndex, sprintsBetween,
-  nextSprintEnds, sprintsRemaining,
+  nextSprintEnds, sprintsRemaining, isValidIsoDate, SprintScheduleError,
 } from './sprint-schedule.mjs';
 
 test('parseCsv handles BOM, quoted commas, doubled quotes, CRLF', () => {
@@ -111,4 +111,11 @@ test('sprintsRemaining and nextSprintEnds', () => {
   const next = nextSprintEnds('2026-12-10', 3);
   assert.deepEqual(next.map((s) => s.period), ['19.5', '19.6', '19.7']);
   assert.equal(nextSprintEnds('2026-12-09', 1)[0].period, '19.4');
+});
+
+test('impossible calendar dates are rejected', () => {
+  assert.equal(isValidIsoDate('2026-12-04'), true);
+  assert.equal(isValidIsoDate('2026-02-31'), false);
+  assert.equal(isValidIsoDate('2026-13-01'), false);
+  assert.throws(() => addDays('2026-02-31', 1), SprintScheduleError);
 });

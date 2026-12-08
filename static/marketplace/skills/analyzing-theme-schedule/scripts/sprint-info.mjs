@@ -17,6 +17,7 @@
 
 import {
   SprintScheduleError,
+  isValidIsoDate,
   nextSprintEnds,
   sprintContaining,
   sprintOnOrAfter,
@@ -49,8 +50,8 @@ function localToday() {
 }
 
 function requireDate(name, value) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new SprintScheduleError(`--${name} must be YYYY-MM-DD (got: ${value})`);
+  if (typeof value !== 'string' || !isValidIsoDate(value)) {
+    throw new SprintScheduleError(`--${name} must be a real calendar date, YYYY-MM-DD (got: ${value})`);
   }
   return value;
 }

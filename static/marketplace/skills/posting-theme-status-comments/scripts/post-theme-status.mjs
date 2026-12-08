@@ -75,8 +75,16 @@ query($owner: String!, $name: String!, $number: Int!) {
       issueFieldValues(first: 20) {
         nodes { __typename ... on IssueFieldDateValue { field { ... on IssueFieldDate { name } } value } }
       }
-      comments(last: 50) { nodes { body url } }
+      comments(last: 100) { pageInfo { hasPreviousPage startCursor } nodes { body url } }
     }
+  }
+}`;
+
+// Older comments, newest page first, until the status comment is found or history ends
+const OLDER_COMMENTS_QUERY = `
+query($id: ID!, $before: String) {
+  node(id: $id) {
+    ... on Issue { comments(last: 100, before: $before) { pageInfo { hasPreviousPage startCursor } nodes { body url } } }
   }
 }`;
 
@@ -171,11 +179,10 @@ export function validateDecisions(file, { allowNonSprintEnd = false } = {}) {
     if (d.closeReason != null && !['COMPLETED', 'NOT_PLANNED'].includes(d.closeReason)) {
       err('closeReason must be COMPLETED or NOT_PLANNED');
     }
-    if (d.action === 'comment+retarget') {
-      if (!d.newTargetDate) err('newTargetDate is required for comment+retarget');
-      else if (isValidDate(d.newTargetDate) && !allowNonSprintEnd && !isSprintEnd(d.newTargetDate)) {
-        err(`newTargetDate ${d.newTargetDate} is not a sprint end date (use --allow-non-sprint-end to override)`);
-      }
+    if (d.action === 'comment+retarget' && !d.newTargetDate) err('newTargetDate is required for comment+retarget');
+    if (DATE_ACTIONS.has(d.action) && d.newTargetDate && isValidDate(d.newTargetDate)
+        && !allowNonSprintEnd && !isSprintEnd(d.newTargetDate)) {
+      err(`newTargetDate ${d.newTargetDate} is not a sprint end date (use --allow-non-sprint-end to override)`);
     }
     if (d.action === 'set-dates' && !d.newTargetDate && !d.newStartDate) {
       err('set-dates requires newStartDate and/or newTargetDate');
@@ -215,10 +222,19 @@ export async function fetchLiveState(transport, file, { only = null } = {}) {
       if (v.field?.name === 'Start date') start = date;
       if (v.field?.name === 'Target date') target = date;
     }
-    issues[d.theme] = {
-      exists: true, id: issue.id, state: issue.state, url: issue.url, start, target,
-      comments: (issue.comments?.nodes || []).filter(Boolean).map((c) => ({ body: c.body || '', url: c.url }))
-    };
+    const toComment = (c) => ({ body: c.body || '', url: c.url });
+    const comments = (issue.comments?.nodes || []).filter(Boolean).map(toComment);
+    // Page back through history so a busy issue cannot hide this month's status comment
+    const statusPrefix = `${STATUS_PREFIX}${file.statusMonth} status`;
+    let page = issue.comments?.pageInfo;
+    while (page?.hasPreviousPage && !comments.some((c) => c.body.trim().startsWith(statusPrefix))) {
+      const older = await transport.query(OLDER_COMMENTS_QUERY, { id: issue.id, before: page.startCursor });
+      const conn = older.data.node?.comments;
+      if (!conn) break;
+      comments.unshift(...(conn.nodes || []).filter(Boolean).map(toComment));
+      page = conn.pageInfo;
+    }
+    issues[d.theme] = { exists: true, id: issue.id, state: issue.state, url: issue.url, start, target, comments };
   }
   return { fieldIds, issues };
 }
@@ -266,7 +282,8 @@ export function planActions(file, live, { apply = false, only = null } = {}) {
         changes.push({ name, fieldId, before: cur, after: next });
       }
       const effTarget = d.newTargetDate || state.target;
-      const effStart = d.newStartDate || null;
+      // Fall back to the live Start date so a Target-only change is checked against it
+      const effStart = d.newStartDate || state.start;
       if (effStart && effTarget && effStart > effTarget) {
         entry.errors.push(`newStartDate ${effStart} is after effective target date ${effTarget}`);
       }
@@ -422,11 +439,12 @@ export function createTransport(token) {
     }
     throw new GitHubApiError('Retries exhausted');
   }
-  async function run(text, variables, retries) {
+  async function run(text, variables, retries, { tolerate = true } = {}) {
     const response = await fetchWithRetry(JSON.stringify({ query: text, variables }), retries);
     const json = await response.json();
     const errors = json.errors || [];
-    const fatal = errors.filter((e) => !TOLERATED_ERROR_TYPES.has(e.type));
+    // Partial errors are tolerated for reads only; a mutation with any error did not (fully) apply
+    const fatal = tolerate ? errors.filter((e) => !TOLERATED_ERROR_TYPES.has(e.type)) : errors;
     if (fatal.length > 0 || !json.data) throw new GitHubApiError(`GraphQL error: ${errors.map((e) => e.message).join('; ')}`);
     return { data: json.data, partialErrors: errors };
   }
@@ -438,7 +456,7 @@ export function createTransport(token) {
     async mutate(text, variables = {}) {
       assertAllowedMutation(text, variables);
       // Single attempt on failures: a blind retry could post a duplicate comment.
-      return run(text, variables, 1);
+      return run(text, variables, 1, { tolerate: false });
     }
   };
 }
