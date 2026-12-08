@@ -61,7 +61,7 @@ Estimated % of code influenced by AI: ___ %
 
 ### Terraform (only if this PR touches a `terraform/` directory)
 <!--
-    `scripts/validate_terraform.py` (see NASA-PDS/pds-terraform-conventions) mechanically
+    `scripts/validate_terraform.py` (see NASA-PDS/pds-dev-handbook) mechanically
     checks most of the org's Must-Have Terraform requirements, but it cannot verify the
     items below — they require a human reviewer's judgment. Check the validator's own
     output too: it lists these same items as "not statically checked" rather than passing

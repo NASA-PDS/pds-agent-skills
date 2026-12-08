@@ -3,7 +3,7 @@
 Status: Draft — supersedes and formalizes the earlier "Terraform Development Guidelines" wiki page.
 Sources: HashiCorp official Terraform docs, AWS Prescriptive Guidance ("Best Practices for Using the Terraform AWS Provider," Aug 2025), and PDS/PDC's own proven conventions (marked `PDS convention`). Full citations at the bottom.
 
-Canonical copy: `NASA-PDS/tf-sheriff`. This copy is bundled with the `terraform-conventions` Claude Code skill so the skill is self-contained; if the two ever drift, the standalone repo is authoritative.
+Canonical copy: `NASA-PDS/pds-dev-handbook`. This copy is bundled with the `terraform-conventions` Claude Code skill so the skill is self-contained; if the two ever drift, the standalone repo is authoritative.
 
 This document is written to be read by both humans and AI coding agents. Two tiers:
 
