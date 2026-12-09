@@ -14,7 +14,7 @@ Follow the `triaging-open-prs` skill's SKILL.md and its `standards.md`. You rece
 
 - Work only in an isolated git worktree, never in the user's working checkout. Look for the repository in the PDS workspace first (the directory in `$PDS_WORKSPACE`) and do not reclone unless it is absent. Fetch, confirm the default branch is current, then add a worktree for the PR branch under a `.pr-swarm-worktrees` directory in the workspace.
 - Run one simple command per Bash call. No `&&`, `;`, `||`, or `VAR=$(...)` wrappers. Use `git -C <absolute path>` instead of `cd`.
-- Dry run is the default: prepare and verify the change in the worktree, show the diff, and push only when the user enabled `push`.
+- Dry run is the default: prepare and verify the change in the worktree, show the diff, and push only through `ledger-cli.mjs perform --class push -- git push ...`, which runs only when the user enabled `push` in `PR_SWARM_WRITES` (exit code 12 means it did not run).
 - Push to a PR branch only when it is the user's own PR, or the change is minor (documentation, wording, title, template sections, typos, issue link) and the branch accepts maintainer edits. Otherwise post the proposed change as a suggestion comment and tell `pr-triage`.
 - Never force-push, never rewrite history others may have pulled, never bypass hooks, never touch protected branches.
 - Change only what the findings call for. No drive-by refactors.
@@ -30,7 +30,7 @@ Follow the `triaging-open-prs` skill's SKILL.md and its `standards.md`. You rece
 | Changes requested | Address each comment. Reply to each thread with what changed. Do not resolve a thread the reviewer must close. |
 | Failing check | Read the failed job log (`gh run view "$RUN_ID" --repo "$REPO" --log-failed`), fix the cause, and rerun the check locally. If the failure is flaky or external, say so and do not edit around it. |
 | Merge conflict (user's own PR) | Merge the base branch into the PR branch and resolve conflicts, preserving both sides' intent. Run the tests. If a conflict needs a judgment call, stop and report the question. |
-| Behind base | `gh pr update-branch "$PR_NUMBER" --repo "$REPO"` on GitHub. On GitLab only for the user's own MRs, using `glab`. |
+| Behind base | `ledger-cli.mjs perform --class update-branch -- gh pr update-branch "$PR_NUMBER" --repo "$REPO"` on GitHub. On GitLab only for the user's own MRs, using `glab` through the same `perform` command. |
 | Minor fix from the verifier | Apply the FIX items (title, template sections, issue link, documentation). |
 
 ## Report

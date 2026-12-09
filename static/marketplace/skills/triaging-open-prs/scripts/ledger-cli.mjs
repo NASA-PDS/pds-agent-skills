@@ -9,22 +9,51 @@
 //   node ledger-cli.mjs record-comment ... --kind stale-nudge --sha <commit> [--url <url>] [--at <ISO time>]
 //   node ledger-cli.mjs record-run     ... --sha <commit> --route <route>
 //   node ledger-cli.mjs round-trip     ...
-//   node ledger-cli.mjs guard-merge    --record-file <triage record json> -- gh pr merge <n> --repo <r> --squash
+//   node ledger-cli.mjs guard-merge    --record-file <triage record json> --verifier-verdict <pass|fix|block>
+//                                      -- gh pr merge <n> --repo <r> --squash
+//   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verifier-verdict <v>]
+//                                      [--provider github --repo owner/name --number 12 --kind <kind> --sha <commit>]
+//                                      -- <gh|glab|git command>
+//
+// `perform` is the only way the swarm writes. It runs the command only when its write class is listed in
+// $PR_SWARM_WRITES (comma separated: comment, update-branch, push, review, approval, merge). With the variable
+// unset, every write is a dry run. A comment (--kind and --sha) is posted at most once per kind and commit.
+// A merge is checked by the merge guard first.
 //
 // The ledger lives under $PR_SWARM_STATE_DIR (default $HOME/.pr-swarm).
 //
-// Exit codes: 0 yes/done, 10 no (should-post and should-nudge: do not post),
-//             11 merge guard rejected (reason on stderr), 2 bad usage or bad ledger, 1 unexpected failure.
+// Exit codes: 0 yes/done/executed, 10 no (should-post and should-nudge: do not post; perform: already posted),
+//             11 merge guard rejected (reason on stderr), 12 dry run (the write class is not enabled, nothing ran),
+//             13 the command ran and failed, 2 bad usage or bad ledger, 1 unexpected failure.
 
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { Ledger, LedgerError, MergeGuardError, guardMerge, stateDir } from './ledger.mjs';
+import { promisify } from 'node:util';
+import {
+  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, createWriteGate, guardMerge, postComment, stateDir,
+} from './ledger.mjs';
 
 export class CliUsageError extends Error {}
+export class WriteCommandError extends Error {}
 
-export const EXIT = { OK: 0, NO: 10, REJECTED: 11, USAGE: 2, FATAL: 1 };
+export const EXIT = { OK: 0, NO: 10, REJECTED: 11, DRY_RUN: 12, COMMAND_FAILED: 13, USAGE: 2, FATAL: 1 };
 
-const COMMANDS = ['show', 'should-post', 'should-nudge', 'record-comment', 'record-run', 'round-trip', 'guard-merge'];
+const COMMANDS = [
+  'show', 'should-post', 'should-nudge', 'record-comment', 'record-run', 'round-trip', 'guard-merge', 'perform',
+];
+const ALLOWED_EXECUTABLES = new Set(['gh', 'glab', 'git']);
+const execFileAsync = promisify(execFile);
+
+/** Run a command for real. Only reached when the write class is enabled. */
+async function execRunner(invocation) {
+  try {
+    const { stdout } = await execFileAsync(invocation.command, invocation.args, { maxBuffer: 16 * 1024 * 1024 });
+    return stdout;
+  } catch (err) {
+    throw new WriteCommandError(`${invocation.command} ${invocation.args.join(' ')} failed: ${err.stderr || err.message}`);
+  }
+}
 
 /** Split argv into a command, `--key value` options, and the tokens after a bare `--`. */
 export function parseArgv(argv) {
@@ -61,30 +90,79 @@ function prLocator(options) {
   return { provider: options.provider, repo: options.repo, number };
 }
 
+/** Read the triage record for a PR and attach the verifier's verdict for its current head. */
+async function readRecord(options) {
+  need(options, 'record-file');
+  let record;
+  try {
+    record = JSON.parse(await readFile(options['record-file'], 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT' || err instanceof SyntaxError) {
+      throw new CliUsageError(`Cannot read a triage record from ${options['record-file']}`);
+    }
+    throw err;
+  }
+  const verdict = options['verifier-verdict'];
+  return verdict === undefined ? record : { ...record, verifierVerdict: verdict };
+}
+
+function enabledWrites(env) {
+  return (env.PR_SWARM_WRITES ?? '').split(',').map((w) => w.trim()).filter(Boolean);
+}
+
+function describeOutcome(outcome, writeClass, invocation) {
+  if (outcome.skipped === 'already-posted') {
+    return { code: EXIT.NO, out: 'skip: already posted for this commit' };
+  }
+  if (outcome.dryRun) {
+    const shown = [invocation.command, ...invocation.args].join(' ');
+    return { code: EXIT.DRY_RUN, out: `dry run: ${writeClass} is not enabled (set PR_SWARM_WRITES); would run: ${shown}` };
+  }
+  return { code: EXIT.OK, out: String(outcome.result ?? '').trim() };
+}
+
+/** Run one write through the gate: dry run unless its class is enabled, deduplicated when it is a comment. */
+async function performWrite(options, tail, { env, now, runner }) {
+  need(options, 'class');
+  if (tail.length === 0) throw new CliUsageError('Give the command to run after `--`');
+  if (!ALLOWED_EXECUTABLES.has(tail[0])) {
+    throw new CliUsageError(`Only ${[...ALLOWED_EXECUTABLES].join(', ')} may be run, not ${tail[0]}`);
+  }
+  const writeClass = options.class;
+  const invocation = { command: tail[0], args: tail.slice(1) };
+  const gate = createWriteGate({ enabled: enabledWrites(env), runner });
+  const record = writeClass === 'merge' ? await readRecord(options) : {};
+
+  if (options.kind === undefined) {
+    if (writeClass === 'comment') {
+      throw new CliUsageError('A comment needs --kind and --sha so it is recorded in the ledger');
+    }
+    return describeOutcome(await gate.perform(writeClass, invocation, record), writeClass, invocation);
+  }
+  need(options, 'sha');
+  const ledger = await Ledger.load({ dir: stateDir(env), ...prLocator(options) });
+  const outcome = await postComment({
+    gate, ledger, writeClass, kind: options.kind, sha: options.sha, invocation, record, now: now(),
+  });
+  return describeOutcome(outcome, writeClass, invocation);
+}
+
 /**
  * Run one command. Returns the exit code and the text for stdout; throws the ledger's own
  * errors, which the entry point turns into exit codes.
  * @param {string[]} argv
  * @param {{env?: object, now?: () => number}} [context]
  */
-export async function run(argv, { env = process.env, now = () => Date.now() } = {}) {
+export async function run(argv, { env = process.env, now = () => Date.now(), runner = execRunner } = {}) {
   const { command, options, tail } = parseArgv(argv);
 
   if (command === 'guard-merge') {
-    need(options, 'record-file');
     if (tail.length === 0) throw new CliUsageError('Give the merge command after `--`');
-    let record;
-    try {
-      record = JSON.parse(await readFile(options['record-file'], 'utf8'));
-    } catch (err) {
-      if (err.code === 'ENOENT' || err instanceof SyntaxError) {
-        throw new CliUsageError(`Cannot read a triage record from ${options['record-file']}`);
-      }
-      throw err;
-    }
-    guardMerge({ command: tail[0], args: tail.slice(1) }, record);
+    guardMerge({ command: tail[0], args: tail.slice(1) }, await readRecord(options));
     return { code: EXIT.OK, out: 'merge allowed' };
   }
+
+  if (command === 'perform') return performWrite(options, tail, { env, now, runner });
 
   const ledger = await Ledger.load({ dir: stateDir(env), ...prLocator(options) });
 
@@ -139,7 +217,11 @@ async function main() {
       console.error(`merge rejected: ${err.message}`);
       process.exit(EXIT.REJECTED);
     }
-    if (err instanceof CliUsageError || err instanceof LedgerError) {
+    if (err instanceof WriteCommandError) {
+      console.error(err.message);
+      process.exit(EXIT.COMMAND_FAILED);
+    }
+    if (err instanceof CliUsageError || err instanceof LedgerError || err instanceof UnknownWriteClassError) {
       console.error(err.message);
       process.exit(EXIT.USAGE);
     }

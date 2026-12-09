@@ -63,6 +63,18 @@ describe('#76 the pr-swarm bundle', () => {
     assert.equal(new Set(names).size, names.length, 'plugin names are unique');
   });
 
+  it('keeps a shared bundle member that is not marked bundled_in installable on its own', () => {
+    generate();
+    const registry = readJson(tmpRegistry);
+    const swarm = registry.bundles.find((b) => b.name === 'pr-swarm');
+    const entries = [...registry.skills, ...registry.agents];
+    const shared = [...swarm.skills, ...swarm.agents].filter((n) => !entries.find((e) => e.name === n).bundled_in);
+    // terraform-conventions is also used outside the swarm, so removing its own plugin would break those installs.
+    assert.deepEqual(shared, ['terraform-conventions']);
+    const names = readJson(tmpMarketplace).plugins.map((p) => p.name);
+    for (const name of shared) assert.ok(names.includes(name), `${name} is no longer installable on its own`);
+  });
+
   it('only bundles entries into a bundle that exists, and every bundle member is registered', () => {
     const registry = readJson(REGISTRY);
     const bundleNames = registry.bundles.map((b) => b.name);

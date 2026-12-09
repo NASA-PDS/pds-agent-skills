@@ -27,8 +27,12 @@ const run = promisify(execFile);
 
 export class TriageArgumentError extends Error {}
 export class CliCommandError extends Error {}
+export class SearchLimitError extends CliCommandError {}
 
-const INFRA_REPO_RE = /(^|[-_])infra([-_]|$)|terraform/i;
+// Any repository name containing "infra" or "terraform" (infra, pds-infrastructure, tenant-infra-deploy).
+// A false match only escalates a PR to the user, which is the safe direction.
+const INFRA_REPO_RE = /infra|terraform/i;
+const SEARCH_LIMIT = 1000; // the most `gh search prs` returns
 // A release PR names itself as one ("Release sweeper 1.7.7", "Release candidate/1.7.7"),
 // not any PR that mentions the word "release" somewhere in its title.
 const RELEASE_TITLE_RE = /(?:^\s*(?:release|rc)\b)|(?:release candidate)/i;
@@ -128,15 +132,47 @@ export function excludeBotsGithub(listed) {
   return listed.filter((p) => !p.author?.is_bot && !BOT_RE.test(p.author?.login ?? ''));
 }
 
+/** Fail loudly when a search hit its cap, instead of silently classifying only part of the queue. */
+export function assertSearchComplete(listed, limit = SEARCH_LIMIT) {
+  if (listed.length >= limit) {
+    throw new SearchLimitError(
+      `The GitHub search returned ${listed.length} PRs, its limit. Narrow the run with --repo so no PR is skipped.`);
+  }
+}
+
 async function listGithub({ owner, repos }) {
-  const base = ['search', 'prs', '--state', 'open', '--limit', '500',
+  const base = ['search', 'prs', '--state', 'open', '--limit', String(SEARCH_LIMIT),
     '--json', 'number,repository,author,isDraft'];
   const scope = repos.length ? repos.flatMap((r) => ['--repo', r]) : ['--owner', owner];
-  return excludeBotsGithub(await cli('gh', [...base, ...scope]));
+  const listed = await cli('gh', [...base, ...scope]);
+  assertSearchComplete(listed);
+  return excludeBotsGithub(listed);
+}
+
+/**
+ * True when the commit is a merge of the PR's base branch into the PR branch: it has two parents and
+ * its second parent is already contained in the base branch. A commit subject proves nothing.
+ */
+async function isBaseBranchMerge(repo, baseRef, oid) {
+  const commit = await cli('gh', ['api', `repos/${repo}/commits/${oid}`]);
+  if ((commit.parents ?? []).length !== 2) return false;
+  const merged = commit.parents[1].sha;
+  const comparison = await cli('gh', ['api', `repos/${repo}/compare/${encodeURIComponent(baseRef)}...${merged}`]);
+  return comparison.status === 'behind' || comparison.status === 'identical';
+}
+
+/** The commits made after the latest approval that merge the base branch in, confirmed by ancestry. */
+async function verifiedBaseMergesFor(repo, pr) {
+  const approvedAt = latestApprovalTime(pr.latestReviews);
+  if (approvedAt === null) return new Set();
+  const later = (pr.commits ?? []).filter((c) => c.committedDate > approvedAt && c.oid);
+  const confirmed = await Promise.all(
+    later.map(async (c) => ((await isBaseBranchMerge(repo, pr.baseRefName, c.oid)) ? c.oid : null)));
+  return new Set(confirmed.filter(Boolean));
 }
 
 async function loadGithub(repo, number) {
-  const fields = 'number,title,author,isDraft,headRefName,headRefOid,mergeable,mergeStateStatus,'
+  const fields = 'number,title,author,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,'
     + 'reviewDecision,latestReviews,commits,statusCheckRollup,closingIssuesReferences,url,'
     + 'createdAt,updatedAt';
   const view = () => cli('gh', ['pr', 'view', String(number), '--repo', repo, '--json', fields]);
@@ -145,30 +181,48 @@ async function loadGithub(repo, number) {
     await sleep(2000); // GitHub computes mergeability lazily.
     pr = await view();
   }
-  return normalizeGithub(repo, pr);
+  return normalizeGithub(repo, pr, await verifiedBaseMergesFor(repo, pr));
 }
 
-export function normalizeGithub(repo, pr) {
+const FAILING_CONCLUSIONS = new Set(
+  ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE']);
+
+/** Count the checks that failed or are not finished. EXPECTED means a required check has not reported. */
+function summarizeChecks(rollup = []) {
   const failing = [];
   let pending = 0;
-  for (const c of pr.statusCheckRollup ?? []) {
+  for (const c of rollup) {
     if (c.__typename === 'StatusContext') {
-      if (['FAILURE', 'ERROR'].includes(c.state)) failing.push(c.context);
-      else if (c.state === 'PENDING') pending++;
-    } else if (c.status !== 'COMPLETED') pending++;
-    else if (['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(c.conclusion)) {
+      if (c.state === 'FAILURE' || c.state === 'ERROR') failing.push(c.context);
+      else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending++;
+    } else if (c.status !== 'COMPLETED') {
+      pending++;
+    } else if (FAILING_CONCLUSIONS.has(c.conclusion)) {
       failing.push(c.name);
     }
   }
+  return { failing, pending };
+}
+
+/** The time of the latest approval, or null when there is none. */
+export function latestApprovalTime(latestReviews) {
+  const times = (latestReviews ?? []).filter((r) => r.state === 'APPROVED').map((r) => r.submittedAt);
+  return times.sort().pop() ?? null;
+}
+
+/**
+ * Normalize a `gh pr view` payload.
+ * @param {string} repo owner/name
+ * @param {object} pr the payload
+ * @param {Set<string>} [verifiedBaseMerges] commit ids confirmed as merges of the base branch; any other
+ *   commit made after the latest approval voids it (gh leaves commit.oid on reviews empty, so time is compared)
+ */
+export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set()) {
+  const { failing, pending } = summarizeChecks(pr.statusCheckRollup);
   const reviews = pr.latestReviews ?? [];
-  const approvals = reviews.filter((r) => r.state === 'APPROVED');
-  const approvedAt = approvals.map((r) => r.submittedAt).sort().pop() ?? null;
-  // gh leaves commit.oid empty, so compare timestamps instead of commit ids.
-  // Merging the base branch in (what update-branch does) must not void an approval,
-  // so only commits that are not base-branch merges count as changes after approval.
+  const approvedAt = latestApprovalTime(reviews);
   const changedAfterApproval = approvedAt === null ? [] : (pr.commits ?? []).filter(
-    (c) => c.committedDate > approvedAt
-      && !/^Merge (branch|remote-tracking branch|pull request)\b/.test(c.messageHeadline ?? ''));
+    (c) => c.committedDate > approvedAt && !verifiedBaseMerges.has(c.oid));
   const staleApproval = changedAfterApproval.length > 0;
   return {
     provider: 'github', repo, number: pr.number, title: pr.title, url: pr.url,

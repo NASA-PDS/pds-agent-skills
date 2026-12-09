@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, mkdir, readFile, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
@@ -14,7 +14,7 @@ const SHA = '1111111111111111111111111111111111111111';
 const NEW_SHA = '2222222222222222222222222222222222222222';
 const REPO = 'example-org/example-app';
 
-const mergeRecord = () => classify(githubRecord('approvedClean'), OPTIONS);
+const mergeRecord = () => ({ ...classify(githubRecord('approvedClean'), OPTIONS), verifierVerdict: 'pass' });
 const mergeCommand = { command: 'gh', args: ['pr', 'merge', '12', '--repo', REPO, '--squash'] };
 const commentCommand = { command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/body.md'] };
 
@@ -117,6 +117,35 @@ describe('#78 a comment is never posted twice', () => {
     assert.match(saved.comments[0].url, /issuecomment-1/);
   });
 
+  it('posts once when several runs race on the same PR', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['comment'], runner });
+    const post = async () => {
+      const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+      return postComment({ gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+    };
+    const outcomes = await Promise.all([post(), post(), post(), post()]);
+    assert.equal(runner.calls.length, 1);
+    assert.equal(outcomes.filter((o) => o.executed).length, 1);
+    assert.equal(outcomes.filter((o) => o.skipped === 'already-posted').length, 3);
+    const saved = JSON.parse(await readFile(ledgerPath(dir, 'github', REPO, 12), 'utf8'));
+    assert.equal(saved.comments.length, 1);
+  });
+
+  it('takes over a lock left behind by a crashed run, and releases its own lock', async () => {
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    const lock = `${ledgerPath(dir, 'github', REPO, 12)}.lock`;
+    await mkdir(path.dirname(lock), { recursive: true });
+    await writeFile(lock, '');
+    const longAgo = new Date(NOW - 60 * 60 * 1000);
+    await utimes(lock, longAgo, longAgo);
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['comment'], runner });
+    const outcome = await postComment({ gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+    assert.equal(outcome.executed, true);
+    await assert.rejects(readFile(lock), { code: 'ENOENT' });
+  });
+
   it('does not record anything in a dry run, so the real run can still post', async () => {
     const runner = mockRunner();
     const dry = createWriteGate({ enabled: [], runner });
@@ -173,6 +202,24 @@ describe('#78 merge guard', () => {
     await assert.rejects(gate.perform('merge', { command: 'gh', args: [...mergeCommand.args, '--admin'] }, mergeRecord()), MergeGuardError);
     await assert.rejects(gate.perform('comment', { command: 'gh', args: [...commentCommand.args, '--admin'] }, mergeRecord()), MergeGuardError);
     assert.equal(runner.calls.length, 0);
+  });
+
+  it('requires a passing verifier verdict for the current head', () => {
+    for (const verifierVerdict of [undefined, 'fix', 'block', 'PASS']) {
+      assert.throws(() => guardMerge(mergeCommand, { ...mergeRecord(), verifierVerdict }), MergeGuardError, String(verifierVerdict));
+    }
+  });
+
+  it('rejects a merge command that targets a different PR, repository, or form than the record', () => {
+    const record = mergeRecord();
+    const other = [
+      ['pr', 'merge', '13', '--repo', REPO, '--squash'],
+      ['pr', 'merge', '12', '--repo', 'example-org/other-app', '--squash'],
+      ['pr', 'merge', '12', '--repo', REPO],
+      ['pr', 'merge', '12', '--repo', REPO, '--merge'],
+      ['pr', 'merge', '12', '--repo', REPO, '--squash', '--auto'],
+    ];
+    for (const args of other) assert.throws(() => guardMerge({ command: 'gh', args }, record), MergeGuardError, args.join(' '));
   });
 
   it('rejects anything other than gh pr merge', () => {

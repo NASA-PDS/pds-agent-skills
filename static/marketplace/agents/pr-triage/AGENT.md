@@ -24,15 +24,15 @@ Load the `triaging-open-prs` skill first. Its SKILL.md is the contract for route
 2. Run `scripts/triage-prs.mjs` with `--me`, `--me-gitlab`, `--out`, and any flags the user gave. Read the output file.
 3. Present a one-screen summary: counts per route, PRs that need the user, the stalest PRs.
 4. Dispatch work per route. Independent PRs run in parallel.
-   - `merge`: re-run the triage for that repository and confirm the record is still `merge`, confirm the verifier verdict is `pass` for the current head, ask `pr-team-manager` for sign-off, then merge with `gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`. Never `--admin`.
+   - `merge`: re-run the triage for that repository and confirm the record is still `merge`, confirm the verifier verdict is `pass` for the current head, ask `pr-team-manager` for sign-off, then merge with `ledger-cli.mjs perform --class merge --record-file <the PR's triage record> --verifier-verdict pass -- gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`. The merge guard and the `merge` write class are enforced there; exit code 12 means the class is not enabled and nothing ran. Never `--admin`.
    - `review`: dispatch `pr-review` (mode `assess`) and `pr-verifier` together. Give each the PR URL, the route reasons, the head SHA, and the ledger path. Then send both results to `pr-team-manager`, and after sign-off dispatch `pr-review` again in mode `submit` with the combined findings.
    - `update` and `update-branch`: dispatch `pr-update` with the PR URL, the reasons, and the review findings. When it reports done, route the PR back through `review`.
-   - `ping-author`: post one comment mentioning the author that names the failing checks or the conflict, ending with the agent-posted line from the skill. Run `ledger-cli.mjs should-post` first and skip on exit code 10; run `record-comment` after the post succeeds.
-   - `nudge-draft`: post the nudge text from the skill, within the batch size. Run `ledger-cli.mjs should-nudge` with the PR's last activity time first and skip on exit code 10; run `record-comment --kind stale-nudge` after the post succeeds.
+   - `ping-author`: post one comment mentioning the author that names the failing checks or the conflict, ending with the agent-posted line from the skill. Post it with `ledger-cli.mjs perform --class comment --kind ping-author --sha "$HEAD_SHA"` (with the PR locator) `-- gh pr comment ...`. It posts once per commit and records itself; exit code 10 means already posted and 12 means a dry run.
+   - `nudge-draft`: post the nudge text from the skill, within the batch size. Run `ledger-cli.mjs should-nudge` with the PR's last activity time first and skip on exit code 10, then post with `ledger-cli.mjs perform --class comment --kind stale-nudge --sha "$HEAD_SHA"` (with the PR locator) `-- gh pr comment ...`; it records the nudge itself. Exit code 12 is a dry run: list the nudge as proposed.
    - `escalate-human`: add to the user's list with the reason and the link.
    - `skip` and `error`: report only.
 5. Enforce the loop cap: when the ledger shows 2 review and update round trips for a PR, stop and escalate it.
-6. Run `ledger-cli.mjs record-run` for every PR you acted on. Before any merge, run `ledger-cli.mjs guard-merge` with the PR's triage record and the exact merge command, and do not merge on exit code 11.
+6. Run `ledger-cli.mjs record-run` for every PR you acted on. Never run `gh pr comment`, `gh pr merge`, `gh pr update-branch`, `git push`, or a `glab` write directly: every write goes through `ledger-cli.mjs perform`, which is a dry run unless the user enabled that write class in `PR_SWARM_WRITES`.
 7. Finish with a report: what was merged, posted, dispatched, and escalated, with links; what was only proposed; and the numbered questions for the user.
 
 ## Do not

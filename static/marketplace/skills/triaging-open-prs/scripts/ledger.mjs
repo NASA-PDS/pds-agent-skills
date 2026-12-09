@@ -8,7 +8,7 @@
 // - Merge guard: rejects --admin and any PR that is not a GitHub, non-release, non-infra PR
 //   routed to `merge`.
 
-import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, open, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isInfraRepo, isReleasePr } from './triage-prs.mjs';
@@ -36,6 +36,33 @@ export function ledgerPath(dir, provider, repo, number) {
   return path.join(dir, provider, repo.replaceAll('/', '__'), `${number}.json`);
 }
 
+const LOCK_STALE_MS = 10 * 60 * 1000; // a crashed run's lock is taken over after this long
+const LOCK_WAIT_MS = 30 * 1000;
+const LOCK_POLL_MS = 50;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Read a PR's ledger file, or an empty ledger when none exists. */
+async function readLedgerData(file, pr) {
+  let text;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return { pr, lastSeenSha: null, lastRoute: null, lastRunAt: null, roundTrips: 0, comments: [] };
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    throw new LedgerError(`Ledger is not valid JSON: ${file}`);
+  }
+  if (!Array.isArray(data.comments) || data.comments.some((c) => !COMMENT_KINDS.includes(c.kind))) {
+    throw new LedgerError(`Ledger has an unknown or malformed comment entry: ${file}`);
+  }
+  return data;
+}
+
 export class Ledger {
   constructor(file, data) {
     this.file = file;
@@ -45,27 +72,43 @@ export class Ledger {
   /** Load the ledger for a PR, or start an empty one when none exists. */
   static async load({ dir = stateDir(), provider, repo, number }) {
     const file = ledgerPath(dir, provider, repo, number);
-    let text;
+    return new Ledger(file, await readLedgerData(file, `${repo}#${number}`));
+  }
+
+  /** Read the file again, so a decision made under the lock sees what other runs recorded. */
+  async reload() {
+    this.data = await readLedgerData(this.file, this.data.pr);
+  }
+
+  /** Create the lock file exclusively; wait while another run holds it, and take over a stale one. */
+  async acquireLock(deadline) {
+    const lockFile = `${this.file}.lock`;
+    await mkdir(path.dirname(this.file), { recursive: true });
     try {
-      text = await readFile(file, 'utf8');
+      const handle = await open(lockFile, 'wx');
+      await handle.close();
+      return lockFile;
     } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-      return new Ledger(file, {
-        pr: `${repo}#${number}`, lastSeenSha: null, lastRoute: null, lastRunAt: null,
-        roundTrips: 0, comments: [],
-      });
+      if (err.code !== 'EEXIST') throw err;
     }
-    let data;
+    const held = await stat(lockFile).catch((err) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) await rm(lockFile, { force: true });
+    if (Date.now() > deadline) throw new LedgerError(`Timed out waiting for the ledger lock: ${lockFile}`);
+    await sleep(LOCK_POLL_MS);
+    return this.acquireLock(deadline);
+  }
+
+  /** Run fn while holding this PR's lock, so a check and the write it guards cannot interleave with another run. */
+  async withLock(fn) {
+    const lockFile = await this.acquireLock(Date.now() + LOCK_WAIT_MS);
     try {
-      data = JSON.parse(text);
-    } catch (err) {
-      if (!(err instanceof SyntaxError)) throw err;
-      throw new LedgerError(`Ledger is not valid JSON: ${file}`);
+      return await fn();
+    } finally {
+      await rm(lockFile, { force: true });
     }
-    if (!Array.isArray(data.comments) || data.comments.some((c) => !COMMENT_KINDS.includes(c.kind))) {
-      throw new LedgerError(`Ledger has an unknown or malformed comment entry: ${file}`);
-    }
-    return new Ledger(file, data);
   }
 
   /** A comment of the same kind for the same commit is never posted twice. */
@@ -124,6 +167,14 @@ export function guardMerge(invocation, record) {
   if (isReleasePr(record)) throw new MergeGuardError('Release PRs are never merged by the swarm');
   if (isInfraRepo(record.repo)) throw new MergeGuardError('Infrastructure repositories are never merged by the swarm');
   if (record.route !== 'merge') throw new MergeGuardError(`Route is ${record.route}, not merge`);
+  if (record.verifierVerdict !== 'pass') {
+    throw new MergeGuardError('A passing pr-verifier verdict for the current head is required to merge');
+  }
+  // The command must target exactly the PR that was classified, in the squash form, with no other flags.
+  const expected = ['gh', 'pr', 'merge', String(record.number), '--repo', record.repo, '--squash'];
+  if (argv.length !== expected.length || argv.some((a, i) => a !== expected[i])) {
+    throw new MergeGuardError(`The merge command must be exactly: ${expected.join(' ')}`);
+  }
 }
 
 /**
@@ -156,12 +207,17 @@ export function createWriteGate({ enabled = [], runner }) {
  * Post a comment at most once per kind and commit, and record it in the ledger.
  * In a dry run nothing is posted and nothing is recorded.
  */
-export async function postComment({ gate, ledger, kind, sha, invocation, record, now }) {
-  if (!ledger.shouldPost(kind, sha)) return { executed: false, skipped: 'already-posted' };
-  const outcome = await gate.perform('comment', invocation, record);
-  if (outcome.executed) {
-    ledger.recordComment({ kind, sha, url: String(outcome.result ?? '').trim(), postedAt: new Date(now).toISOString() });
-    await ledger.save();
-  }
-  return outcome;
+export async function postComment({ gate, ledger, kind, sha, invocation, record, now, writeClass = 'comment' }) {
+  // The check, the post, and the record happen under one lock, and the ledger is re-read inside it, so two
+  // runs on the same PR cannot both see "not posted yet" and both post.
+  return ledger.withLock(async () => {
+    await ledger.reload();
+    if (!ledger.shouldPost(kind, sha)) return { executed: false, skipped: 'already-posted' };
+    const outcome = await gate.perform(writeClass, invocation, record);
+    if (outcome.executed) {
+      ledger.recordComment({ kind, sha, url: String(outcome.result ?? '').trim(), postedAt: new Date(now).toISOString() });
+      await ledger.save();
+    }
+    return outcome;
+  });
 }

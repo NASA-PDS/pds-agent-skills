@@ -6,8 +6,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
-import { CliUsageError, EXIT, parseArgv } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
-import { OPTIONS, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
+import { CliUsageError, EXIT, parseArgv, run } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
+import { MergeGuardError, UnknownWriteClassError } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
+import { NOW, OPTIONS, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
 
 const CLI = path.join(SKILL_DIR, 'scripts', 'ledger-cli.mjs');
 const execFileAsync = promisify(execFile);
@@ -105,14 +106,20 @@ describe('#78 ledger command line: merge guard', () => {
 
   const merge = ['--', 'gh', 'pr', 'merge', '12', '--repo', 'example-org/example-app', '--squash'];
 
-  it('allows a plain squash merge of a record routed to merge', async () => {
+  it('allows a plain squash merge of a record routed to merge with a passing verdict', async () => {
     const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
-    assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.OK);
+    assert.equal((await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', ...merge)).code, EXIT.OK);
+  });
+
+  it('rejects a merge when the verifier verdict is missing or not pass', async () => {
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.REJECTED);
+    assert.equal((await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'fix', ...merge)).code, EXIT.REJECTED);
   });
 
   it('rejects --admin with exit 11 and says why', async () => {
     const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
-    const result = await cli('guard-merge', '--record-file', file, ...merge, '--admin');
+    const result = await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', ...merge, '--admin');
     assert.equal(result.code, EXIT.REJECTED);
     assert.match(result.stderr, /--admin/);
   });
@@ -131,6 +138,103 @@ describe('#78 ledger command line: merge guard', () => {
     const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
     const result = await cli('guard-merge', '--record-file', file, '--', 'git', 'push', '--force');
     assert.equal(result.code, EXIT.REJECTED);
+  });
+});
+
+describe('#78 ledger command line: every write goes through the gate', () => {
+  useStateDir();
+
+  const comment = ['--', 'gh', 'pr', 'comment', '12', '--repo', 'example-org/example-app', '--body-file', '/tmp/body.md'];
+  const approve = ['--', 'gh', 'pr', 'review', '12', '--repo', 'example-org/example-app', '--approve'];
+  const mergeCmd = ['--', 'gh', 'pr', 'merge', '12', '--repo', 'example-org/example-app', '--squash'];
+
+  function recordingRunner(output = 'https://example.com/comment/1') {
+    const calls = [];
+    const runner = async (invocation) => {
+      calls.push(invocation);
+      return output;
+    };
+    runner.calls = calls;
+    return runner;
+  }
+
+  const perform = (args, { writes, runner }) => run(['perform', ...args], {
+    env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
+    runner,
+    now: () => NOW,
+  });
+
+  it('is a dry run when PR_SWARM_WRITES is not set: exit 12, nothing runs, nothing is recorded', async () => {
+    const runner = recordingRunner();
+    const result = await perform(['--class', 'comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA, ...comment], { runner });
+    assert.equal(result.code, EXIT.DRY_RUN);
+    assert.match(result.out, /dry run: comment is not enabled/);
+    assert.equal(runner.calls.length, 0);
+    assert.equal((await cli('should-post', ...PR, '--kind', 'stale-nudge', '--sha', SHA)).code, EXIT.OK);
+  });
+
+  it('runs a comment once when its class is enabled, records it, and skips the rerun', async () => {
+    const runner = recordingRunner();
+    const args = ['--class', 'comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA, ...comment];
+    assert.equal((await perform(args, { writes: 'comment', runner })).code, EXIT.OK);
+    assert.equal((await perform(args, { writes: 'comment', runner })).code, EXIT.NO);
+    assert.equal(runner.calls.length, 1);
+    assert.deepEqual(runner.calls[0], { command: 'gh', args: comment.slice(2) });
+    const shown = JSON.parse((await cli('show', ...PR)).stdout);
+    assert.equal(shown.comments.length, 1);
+    assert.equal(shown.comments[0].url, 'https://example.com/comment/1');
+  });
+
+  it('does not let one enabled class run another', async () => {
+    const runner = recordingRunner();
+    const result = await perform(['--class', 'approval', ...approve], { writes: 'comment,review', runner });
+    assert.equal(result.code, EXIT.DRY_RUN);
+    assert.equal(runner.calls.length, 0);
+    assert.equal((await perform(['--class', 'approval', ...approve], { writes: 'approval', runner })).code, EXIT.OK);
+    assert.equal(runner.calls.length, 1);
+  });
+
+  it('requires --kind and --sha for a comment, and refuses a program other than gh, glab, or git', async () => {
+    const runner = recordingRunner();
+    await assert.rejects(perform(['--class', 'comment', ...comment], { writes: 'comment', runner }), CliUsageError);
+    await assert.rejects(perform(['--class', 'push', '--', 'curl', 'https://example.com'], { writes: 'push', runner }), CliUsageError);
+    await assert.rejects(perform(['--class', 'push'], { writes: 'push', runner }), CliUsageError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('rejects an unknown write class, in the command and in PR_SWARM_WRITES', async () => {
+    const runner = recordingRunner();
+    await assert.rejects(perform(['--class', 'delete-branch', ...approve], { writes: 'comment', runner }), UnknownWriteClassError);
+    await assert.rejects(perform(['--class', 'comment', ...PR, '--kind', 'review', '--sha', SHA, ...comment], { writes: 'delete-branch', runner }), UnknownWriteClassError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('never runs a command containing --admin, even when its class is enabled', async () => {
+    const runner = recordingRunner();
+    await assert.rejects(perform(['--class', 'push', '--', 'gh', 'pr', 'merge', '12', '--admin'], { writes: 'push', runner }), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('merge: a dry run without the class, the guard with it, and the exact command only', async () => {
+    const runner = recordingRunner('merged');
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const base = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', ...mergeCmd];
+    assert.equal((await perform(base, { runner })).code, EXIT.DRY_RUN);
+    assert.equal((await perform(base, { writes: 'comment', runner })).code, EXIT.DRY_RUN);
+    assert.equal(runner.calls.length, 0);
+    assert.equal((await perform(base, { writes: 'merge', runner })).code, EXIT.OK);
+    assert.equal(runner.calls.length, 1);
+  });
+
+  it('merge: rejected without a passing verdict or for a different PR, and never reaches the runner', async () => {
+    const runner = recordingRunner('merged');
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const noVerdict = ['--class', 'merge', '--record-file', file, ...mergeCmd];
+    const otherPr = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass',
+      '--', 'gh', 'pr', 'merge', '99', '--repo', 'example-org/example-app', '--squash'];
+    await assert.rejects(perform(noVerdict, { writes: 'merge', runner }), MergeGuardError);
+    await assert.rejects(perform(otherPr, { writes: 'merge', runner }), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
   });
 });
 

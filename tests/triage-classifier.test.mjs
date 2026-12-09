@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import {
   classify, parseArgs, excludeBotsGithub, excludeBotsGitlab, isInfraRepo, isReleasePr,
-  TriageArgumentError,
+  assertSearchComplete, SearchLimitError, TriageArgumentError,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
   GITHUB_CASE_NAMES, GITHUB_SEARCH_LISTING, GITLAB_SEARCH_LISTING, SKILL_DIR, OPTIONS,
@@ -53,13 +53,47 @@ describe('#74 merge gate', () => {
     assert.match(rec.reasons.join(' '), /approval predates latest commit/);
   });
 
-  it('keeps an approval when only a base-branch merge commit followed it', () => {
-    assert.equal(route('baseMergeAfterApproval').route, 'merge');
+  it('keeps an approval when only a verified base-branch merge commit followed it', () => {
+    const verified = new Set(['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']);
+    assert.equal(classify(githubRecord('baseMergeAfterApproval', undefined, verified), OPTIONS).route, 'merge');
   });
+
+  it('does not trust a merge-looking commit subject: an unverified merge commit voids the approval', () => {
+    const rec = route('baseMergeAfterApproval');
+    assert.equal(rec.route, 'review');
+    assert.match(rec.reasons.join(' '), /approval predates latest commit/);
+  });
+
+  for (const [name, expectedRoute] of [
+    ['expectedStatusContext', 'skip'],
+    ['cancelledCheck', 'ping-author'],
+    ['staleCheck', 'ping-author'],
+  ]) {
+    it(`never routes ${name} to merge: an expected, cancelled, or stale check is not green`, () => {
+      const rec = route(name);
+      assert.notEqual(rec.route, 'merge');
+      assert.equal(rec.route, expectedRoute);
+      assert.ok(rec.pendingChecks > 0 || rec.failingChecks.length > 0);
+    });
+  }
 
   it('escalates an approved, clean PR in an infrastructure repository instead of merging', () => {
     const rec = route('approvedClean', { repo: 'example-org/example-infra' });
     assert.equal(rec.route, 'escalate-human');
+  });
+
+  it('recognizes every spelling of an infrastructure repository, with or without an owner', () => {
+    for (const repo of ['example-infra', 'example-org/pds-infrastructure', 'tenant-infra-deploy', 'infra', 'my-terraform-modules']) {
+      assert.equal(isInfraRepo(repo), true, repo);
+      assert.equal(route('approvedClean', { repo: `example-org/${repo.split('/').pop()}` }).route, 'escalate-human', repo);
+    }
+    for (const repo of ['example-app', 'registry', 'pds4-information-model']) assert.equal(isInfraRepo(repo), false, repo);
+  });
+
+  it('fails loudly when a search hit its cap instead of dropping the rest of the queue', () => {
+    assert.doesNotThrow(() => assertSearchComplete(new Array(999).fill({}), 1000));
+    assert.throws(() => assertSearchComplete(new Array(1000).fill({}), 1000), SearchLimitError);
+    assert.throws(() => assertSearchComplete(new Array(1200).fill({}), 1000), /--repo/);
   });
 
   it('never merges a GitLab merge request, even when approved and mergeable', () => {

@@ -44,9 +44,28 @@
       ]
     },
     "baseMergeAfterApproval": {
+      "baseRefName": "main",
       "commits": [
-        { "committedDate": "2026-11-28T09:00:00Z", "messageHeadline": "Add retry with backoff" },
-        { "committedDate": "2026-12-05T09:00:00Z", "messageHeadline": "Merge branch 'main' into feature/retry-backoff" }
+        { "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "committedDate": "2026-11-28T09:00:00Z", "messageHeadline": "Add retry with backoff" },
+        { "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "committedDate": "2026-12-05T09:00:00Z", "messageHeadline": "Merge branch 'main' into feature/retry-backoff" }
+      ]
+    },
+    "expectedStatusContext": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "StatusContext", "context": "required-ci", "state": "EXPECTED" }
+      ]
+    },
+    "cancelledCheck": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "CheckRun", "name": "integration", "status": "COMPLETED", "conclusion": "CANCELLED" }
+      ]
+    },
+    "staleCheck": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "CheckRun", "name": "integration", "status": "COMPLETED", "conclusion": "STALE" }
       ]
     },
     "failingChecks": {

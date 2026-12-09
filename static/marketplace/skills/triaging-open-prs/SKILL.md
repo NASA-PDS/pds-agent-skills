@@ -73,19 +73,19 @@ Routing order: draft, release PR, merge conflict, failing checks, changes reques
 A PR merges only when every condition holds. The check runs twice: during triage, and again immediately before the merge, on fresh data.
 
 1. The review decision is approved by a human, or by an agent review the user directed (see Approvals).
-2. No commit other than a base-branch merge landed after the approval.
-3. All checks are green and none are pending.
+2. No commit other than a base-branch merge landed after the approval. A commit counts as a base-branch merge only when it has two parents and its second parent is already in the base branch, checked through the GitHub API; a commit subject that says "Merge branch" proves nothing.
+3. All checks are green and none are pending. A check that is expected but has not reported, or that was cancelled or is stale, is not green.
 4. The merge state is `CLEAN`. `BLOCKED`, `UNKNOWN`, `DIRTY`, `BEHIND`, and `UNSTABLE` are not mergeable.
 5. The `pr-verifier` verdict is `pass` for the current head commit.
 6. The PR is not a release PR (a title that begins with "Release" or "RC" or contains "release candidate", or a `release/` or `rc/` branch). A title that only mentions the word, such as "Bump the parser to pick up the release fix", is not a release PR.
-7. The repository is not an infrastructure repository (name contains `infra` or `terraform`).
+7. The repository is not an infrastructure repository (the name contains `infra` or `terraform` anywhere, for example `pds-infrastructure`).
 8. The provider is GitHub. GitLab merges always escalate to the user.
 
 Rules that cannot be overridden:
 
 - Never use `--admin` and never bypass branch protection or rulesets. If a PR is `BLOCKED`, for example by a code-owner review requirement, it is not mergeable and the swarm reports what is missing.
 - Never merge release PRs or infrastructure repository PRs without the user.
-- Merge with `gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`.
+- Merge only through `ledger-cli.mjs perform --class merge`, with the PR's triage record and the verifier verdict. The command inside must be exactly `gh pr merge <number> --repo <repo> --squash` for that PR.
 
 ## Approvals
 
@@ -138,27 +138,33 @@ Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `upda
 
 `scripts/ledger.mjs` implements this ledger and the write gate as a tested Node module: `Ledger` (load, save, `shouldPost`, `shouldNudge`, `recordComment`), `createWriteGate` (a write class that is not enabled is a dry run and never reaches the runner), `postComment` (post once per kind and commit), and `guardMerge` (rejects `--admin` and any PR that is not a GitHub, non-release, non-infrastructure PR routed to `merge`).
 
-Agents call the module through `scripts/ledger-cli.mjs` instead of applying these rules by hand. Every command except `guard-merge` takes `--provider github|gitlab --repo <owner/name> --number <n>`. Set `PR_SWARM_STATE_DIR` to choose where the ledger lives.
+Agents call the module through `scripts/ledger-cli.mjs` instead of applying these rules by hand. Every command except `guard-merge` and `perform` without `--kind` takes `--provider github|gitlab --repo <owner/name> --number <n>`. Set `PR_SWARM_STATE_DIR` to choose where the ledger lives.
+
+**Every write goes through `perform`.** An agent never runs `gh pr comment`, `gh pr review`, `gh pr merge`, `gh pr update-branch`, `git push`, or the `glab` equivalents directly. It runs `ledger-cli.mjs perform --class <write class> -- <the command>`. The command runs only when its class is listed in the `PR_SWARM_WRITES` environment variable (comma separated: `comment`, `update-branch`, `push`, `review`, `approval`, `merge`); with the variable unset, `perform` prints what it would run and exits 12. This makes the dry run a guarantee of the code instead of an instruction. Only `gh`, `glab`, and `git` can be run, and any `--admin` is rejected.
+
+- A comment needs `--kind` and `--sha`, plus the PR locator. It is posted at most once per kind and commit, the check and the post happen under a per-PR lock so two runs cannot both post, and it is recorded in the ledger once it succeeds.
+- A merge needs `--record-file <triage record json>` and `--verifier-verdict pass|fix|block`. The merge guard runs first and lets only this exact command through: `gh pr merge <the record's number> --repo <the record's repo> --squash`.
 
 | Command | Extra options | Exit code |
 |---|---|---|
+| `perform` | `--class <write class> [--record-file <json> --verifier-verdict <v>] [--kind <kind> --sha <commit>] -- <command>` | 0 ran, 10 comment already posted, 11 merge rejected, 12 dry run (class not enabled), 13 the command failed |
 | `should-post` | `--kind <kind> --sha <commit>` | 0 post, 10 skip: already posted for this commit |
 | `should-nudge` | `--last-activity <ISO time>` | 0 nudge, 10 skip: nudged since the last activity |
 | `record-comment` | `--kind <kind> --sha <commit> [--url <url>] [--at <ISO time>]` | 0 recorded |
 | `record-run` | `--sha <commit> --route <route>` | 0 recorded |
 | `round-trip` | none | 0, prints the new count |
 | `show` | none | 0, prints the ledger |
-| `guard-merge` | `--record-file <triage record json> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr |
+| `guard-merge` | `--record-file <triage record json> --verifier-verdict <v> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr |
 
-Exit code 2 means bad arguments or an unreadable ledger; stop and report it. Call `should-post` or `should-nudge` before posting, `record-comment` right after a post succeeds, and `guard-merge` immediately before any merge. A dry run calls none of the record commands. The test suite in `tests/` checks the commands and the module.
+Exit code 2 means bad arguments or an unreadable ledger; stop and report it. Use `should-post` and `should-nudge` only to decide whether to propose a comment in a dry run; `perform` repeats the check itself. `record-comment` and `guard-merge` are for tooling that cannot call `perform`. The test suite in `tests/` checks the commands and the module.
 
 ## Writing rules for anything the swarm posts
 
-- No AI-tool attribution, signature, or `Co-Authored-By` trailer anywhere: comments, commits, PR descriptions.
+- No AI-tool attribution, signature, or `Co-Authored-By` trailer anywhere: comments, commits, PR descriptions. The one required line is the swarm's own: nudges and `ping-author` comments end with `Posted by an agent working for @USER.`, and approvals carry the agent-assisted statement.
 - Short and specific: what is wrong, where, and what would fix it. Link files and lines.
 - Cite the standard ID from `standards.md` for each finding.
 - No real infrastructure values in anything posted to a public repository.
-- Dry run is the default. Each class of write (comment, update-branch, push, review, approval, merge) is enabled separately by the user, with merge enabled last.
+- Dry run is the default and is enforced by `perform`. Each class of write (comment, update-branch, push, review, approval, merge) is enabled separately by the user in `PR_SWARM_WRITES`, with merge enabled last.
 
 ## Escalation
 
