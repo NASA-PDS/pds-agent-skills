@@ -171,7 +171,8 @@ async function verifiedBaseMergesFor(repo, pr) {
   return new Set(confirmed.filter(Boolean));
 }
 
-async function loadGithub(repo, number) {
+/** Load one GitHub PR and normalize it; used by triage and by `perform` to re-check a PR before a merge. */
+export async function loadGithub(repo, number) {
   const fields = 'number,title,author,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,'
     + 'reviewDecision,latestReviews,commits,statusCheckRollup,closingIssuesReferences,url,'
     + 'createdAt,updatedAt';
@@ -195,8 +196,9 @@ function summarizeChecks(rollup = []) {
   let pending = 0;
   for (const c of rollup) {
     if (c.__typename === 'StatusContext') {
-      if (c.state === 'FAILURE' || c.state === 'ERROR') failing.push(c.context);
-      else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending++;
+      // Only SUCCESS is green: FAILURE, ERROR, and any state GitHub adds later are not.
+      if (c.state === 'PENDING' || c.state === 'EXPECTED') pending++;
+      else if (c.state !== 'SUCCESS') failing.push(c.context);
     } else if (c.status !== 'COMPLETED') {
       pending++;
     } else if (!GREEN_CONCLUSIONS.has(c.conclusion)) {

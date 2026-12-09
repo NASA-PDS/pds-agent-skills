@@ -8,6 +8,7 @@
 //   node ledger-cli.mjs should-nudge   ... --last-activity <ISO time>
 //   node ledger-cli.mjs record-comment ... --kind stale-nudge --sha <commit> [--url <url>] [--at <ISO time>]
 //   node ledger-cli.mjs record-run     ... --sha <commit> --route <route>
+//   node ledger-cli.mjs record-review  ... --sha <commit>   (a review of that commit is complete)
 //   node ledger-cli.mjs round-trip     ...
 //   node ledger-cli.mjs guard-merge    --record-file <triage record json> --verifier-verdict <pass|fix|block>
 //                                      --verifier-head <commit the verdict covers> -- gh pr merge <n> --repo <r> --squash
@@ -31,9 +32,10 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
-  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, createWriteGate, guardMerge,
-  postComment, stateDir,
+  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
+  createWriteGate, guardMerge, postComment, stateDir,
 } from './ledger.mjs';
+import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
 
 export class CliUsageError extends Error {}
 export class WriteCommandError extends Error {}
@@ -41,10 +43,22 @@ export class WriteCommandError extends Error {}
 export const EXIT = { OK: 0, NO: 10, REJECTED: 11, DRY_RUN: 12, COMMAND_FAILED: 13, USAGE: 2, FATAL: 1 };
 
 const COMMANDS = [
-  'show', 'should-post', 'should-nudge', 'record-comment', 'record-run', 'round-trip', 'guard-merge', 'perform',
+  'show', 'should-post', 'should-nudge', 'record-comment', 'record-run', 'record-review', 'round-trip',
+  'guard-merge', 'perform',
 ];
 const ALLOWED_EXECUTABLES = new Set(['gh', 'glab', 'git']);
 const execFileAsync = promisify(execFile);
+
+/**
+ * Re-check a PR on fresh data right before a merge. The triage record can be old: approval, checks, and the
+ * merge state may have changed while the head stayed the same. GitLab records are returned unchanged, because the
+ * merge guard rejects every GitLab merge request.
+ */
+async function refreshRecord(record, now) {
+  if (record.provider !== 'github') return record;
+  const fresh = await loadGithub(record.repo, record.number);
+  return classify(fresh, { me: '', meGitlab: '', staleDays: 14, now });
+}
 
 /** Run a command for real. Only reached when the write class is enabled. */
 async function execRunner(invocation) {
@@ -135,7 +149,7 @@ function describeOutcome(outcome, writeClass, invocation) {
 }
 
 /** Run one write through the gate: dry run unless its class is enabled, deduplicated when it is a comment. */
-async function performWrite(options, tail, { env, now, runner }) {
+async function performWrite(options, tail, { env, now, runner, refresh }) {
   need(options, 'class');
   if (tail.length === 0) throw new CliUsageError('Give the command to run after `--`');
   if (!ALLOWED_EXECUTABLES.has(tail[0])) {
@@ -143,17 +157,28 @@ async function performWrite(options, tail, { env, now, runner }) {
   }
   const writeClass = options.class;
   const invocation = { command: tail[0], args: tail.slice(1) };
-  const gate = createWriteGate({ enabled: enabledWrites(env), runner });
-  const record = writeClass === 'merge' ? await readRecord(options) : {};
+  const enabled = enabledWrites(env);
+  const gate = createWriteGate({ enabled, runner });
+  let record = {};
+  if (writeClass === 'merge') {
+    const given = await readRecord(options);
+    // Only a real merge needs fresh data; a dry run reads nothing from the network.
+    const fresh = enabled.includes('merge') ? await refresh(given, now()) : given;
+    record = { ...fresh, verifierVerdict: given.verifierVerdict, verifierHead: given.verifierHead };
+  }
 
   if (options.kind === undefined) {
     if (writeClass === 'comment') {
       throw new CliUsageError('A comment needs --kind and --sha so it is recorded in the ledger');
     }
+    // A locator is optional here, but when it is given the command must act on the PR it names.
+    if (options.repo !== undefined || options.number !== undefined) assertTargetMatches(invocation, prLocator(options));
     return describeOutcome(await gate.perform(writeClass, invocation, record), writeClass, invocation);
   }
   need(options, 'sha');
-  const ledger = await Ledger.load({ dir: stateDir(env), ...prLocator(options) });
+  const locator = prLocator(options);
+  assertTargetMatches(invocation, locator);
+  const ledger = await Ledger.load({ dir: stateDir(env), ...locator });
   const outcome = await postComment({
     gate, ledger, writeClass, kind: options.kind, sha: options.sha, invocation, record, now: now(),
   });
@@ -166,7 +191,9 @@ async function performWrite(options, tail, { env, now, runner }) {
  * @param {string[]} argv
  * @param {{env?: object, now?: () => number}} [context]
  */
-export async function run(argv, { env = process.env, now = () => Date.now(), runner = execRunner } = {}) {
+export async function run(argv, {
+  env = process.env, now = () => Date.now(), runner = execRunner, refresh = refreshRecord,
+} = {}) {
   const { command, options, tail } = parseArgv(argv);
 
   if (command === 'guard-merge') {
@@ -175,7 +202,7 @@ export async function run(argv, { env = process.env, now = () => Date.now(), run
     return { code: EXIT.OK, out: 'merge allowed' };
   }
 
-  if (command === 'perform') return performWrite(options, tail, { env, now, runner });
+  if (command === 'perform') return performWrite(options, tail, { env, now, runner, refresh });
 
   const ledger = await Ledger.load({ dir: stateDir(env), ...prLocator(options) });
 
@@ -208,6 +235,11 @@ export async function run(argv, { env = process.env, now = () => Date.now(), run
       await mutate(ledger, () => ledger.recordRun({ sha: options.sha, route: options.route, now: now() }));
       return { code: EXIT.OK, out: `recorded run at ${options.sha}` };
     }
+    case 'record-review': {
+      need(options, 'sha');
+      await mutate(ledger, () => ledger.recordReview(options.sha));
+      return { code: EXIT.OK, out: `recorded review at ${options.sha}` };
+    }
     case 'round-trip': {
       await mutate(ledger, () => ledger.completeRoundTrip());
       return { code: EXIT.OK, out: String(ledger.roundTrips) };
@@ -227,7 +259,7 @@ async function main() {
       console.error(`merge rejected: ${err.message}`);
       process.exit(EXIT.REJECTED);
     }
-    if (err instanceof WriteCommandError) {
+    if (err instanceof WriteCommandError || err instanceof CliCommandError) {
       console.error(err.message);
       process.exit(EXIT.COMMAND_FAILED);
     }

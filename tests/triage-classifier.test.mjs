@@ -64,6 +64,13 @@ describe('#74 merge gate', () => {
     assert.match(rec.reasons.join(' '), /approval predates latest commit/);
   });
 
+  it('treats a commit status as green only when its state is SUCCESS', () => {
+    assert.equal(route('successStatusContext').route, 'merge');
+    const rec = route('unknownStatusState');
+    assert.notEqual(rec.route, 'merge');
+    assert.deepEqual(rec.failingChecks, ['legacy-ci']);
+  });
+
   for (const name of ['skippedCheck', 'neutralCheck']) {
     it(`treats ${name} as green, the way GitHub does: a skipped or neutral check does not block a merge`, () => {
       assert.equal(route(name).route, 'merge');

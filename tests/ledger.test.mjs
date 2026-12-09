@@ -6,7 +6,7 @@ import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
   Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WRITE_CLASSES, WriteShapeError,
-  assertCommandMatchesClass, createWriteGate, guardMerge, ledgerPath, postComment, stateDir,
+  assertCommandMatchesClass, assertTargetMatches, createWriteGate, guardMerge, ledgerPath, postComment, stateDir,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { NOW, OPTIONS, githubRecord, gitlabRecord } from './helpers.mjs';
 
@@ -79,6 +79,20 @@ describe('#78 ledger file', () => {
     assert.equal(again.data.lastRoute, 'review');
     assert.equal(again.roundTrips, 1);
     assert.equal(again.data.comments.length, 1);
+  });
+
+  it('keeps the review cursor apart from the triage cursor', async () => {
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    assert.equal(ledger.data.lastReviewedSha, null);
+    ledger.recordRun({ sha: SHA, route: 'review', now: NOW });
+    assert.equal(ledger.data.lastSeenSha, SHA);
+    assert.equal(ledger.data.lastReviewedSha, null, 'a triage run is not a review');
+    ledger.recordReview(NEW_SHA);
+    ledger.recordRun({ sha: SHA, route: 'review', now: NOW });
+    assert.equal(ledger.data.lastReviewedSha, NEW_SHA, 'a later triage run leaves the review cursor alone');
+    await ledger.save();
+    const again = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    assert.equal(again.data.lastReviewedSha, NEW_SHA);
   });
 
   it('refuses a ledger that is not valid JSON or has an unknown comment kind', async () => {
@@ -327,6 +341,37 @@ describe('#78 each write class runs only its own commands', () => {
     }
   });
 
+  it('rejects the other ways a push deletes or overwrites a remote ref', () => {
+    for (const arg of [':feature/x', '--prune', '--mirror', '--delete', '+HEAD:feature/x']) {
+      assert.throws(() => run('push', 'git', 'push', 'origin', arg), WriteShapeError, arg);
+    }
+    assert.doesNotThrow(() => run('push', 'git', 'push', 'origin', 'HEAD:feature/x'));
+  });
+
+  it('keeps approving separate from reviewing: --approve only under approval, never under review', () => {
+    const base = ['pr', 'review', '12', '--repo', REPO];
+    assert.doesNotThrow(() => run('approval', 'gh', ...base, '--approve', '--body-file', '/tmp/b.md'));
+    assert.doesNotThrow(() => run('approval', 'gh', ...base, '-a'));
+    for (const flag of ['--request-changes', '--comment']) {
+      assert.throws(() => run('approval', 'gh', ...base, flag), WriteShapeError, `approval ${flag}`);
+    }
+    assert.throws(() => run('approval', 'gh', ...base, '--approve', '--comment'), WriteShapeError);
+    assert.throws(() => run('review', 'gh', ...base, '--approve'), WriteShapeError);
+    assert.throws(() => run('review', 'gh', ...base, '-a'), WriteShapeError);
+    assert.doesNotThrow(() => run('review', 'gh', ...base, '--request-changes', '--body-file', '/tmp/b.md'));
+    assert.doesNotThrow(() => run('approval', 'glab', 'mr', 'approve', '5'));
+  });
+
+  it('lets gh api use POST only', () => {
+    const path = 'repos/example-org/example-app/pulls/12/comments';
+    for (const method of [['--method', 'POST'], ['-X', 'POST'], ['--method=post'], ['-XPOST']]) {
+      assert.doesNotThrow(() => run('review', 'gh', 'api', path, ...method), method.join(' '));
+    }
+    for (const method of [['--method', 'DELETE'], ['-X', 'PATCH'], ['--method=PUT'], ['-XDELETE']]) {
+      assert.throws(() => run('review', 'gh', 'api', path, ...method), WriteShapeError, method.join(' '));
+    }
+  });
+
   it('treats git -C <dir> push as git push', () => {
     assert.doesNotThrow(() => run('push', 'git', '-C', '/work/tree', 'push', 'origin', 'feature/x'));
     assert.throws(() => run('push', 'git', '-C', '/work/tree', 'push', '--force'), WriteShapeError);
@@ -339,6 +384,20 @@ describe('#78 each write class runs only its own commands', () => {
     for (const path of ['repos/example-org/example-app/issues/12', 'repos/example-org/example-app/pulls/12', 'user', 'graphql']) {
       assert.throws(() => run('review', 'gh', 'api', path), WriteShapeError, path);
     }
+  });
+
+  it('requires a command to act on the PR the locator names', () => {
+    const locator = { repo: REPO, number: 12 };
+    const target = (command, ...args) => assertTargetMatches({ command, args }, locator);
+    assert.doesNotThrow(() => target('gh', 'pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/b.md'));
+    assert.doesNotThrow(() => target('gh', 'pr', 'review', '12', `--repo=${REPO}`, '--approve'));
+    assert.doesNotThrow(() => target('glab', 'mr', 'note', '12', '-R', `git.example.com/${REPO}`, '-m', 'x'));
+    assert.doesNotThrow(() => target('gh', 'api', `repos/${REPO}/pulls/12/reviews`, '--method', 'POST'));
+    assert.throws(() => target('gh', 'pr', 'comment', '99', '--repo', REPO), WriteShapeError, 'other number');
+    assert.throws(() => target('gh', 'pr', 'comment', '12', '--repo', 'example-org/other-app'), WriteShapeError, 'other repo');
+    assert.throws(() => target('gh', 'api', `repos/${REPO}/pulls/99/reviews`), WriteShapeError, 'other API number');
+    assert.throws(() => target('gh', 'pr', 'comment', '--repo', REPO), WriteShapeError, 'no number');
+    assert.throws(() => target('gh', 'pr', 'comment', '12'), WriteShapeError, 'no repository');
   });
 
   it('catches a merge spelled as an API call, a glab command, or under another class', () => {

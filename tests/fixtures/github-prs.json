@@ -68,6 +68,18 @@
         { "__typename": "CheckRun", "name": "integration", "status": "COMPLETED", "conclusion": "STALE" }
       ]
     },
+    "successStatusContext": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "StatusContext", "context": "legacy-ci", "state": "SUCCESS" }
+      ]
+    },
+    "unknownStatusState": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "StatusContext", "context": "legacy-ci", "state": "SOMETHING_NEW" }
+      ]
+    },
     "skippedCheck": {
       "statusCheckRollup": [
         { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },

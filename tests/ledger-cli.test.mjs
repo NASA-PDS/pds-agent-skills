@@ -94,6 +94,15 @@ describe('#78 ledger command line: runs and round trips', () => {
     assert.equal(shown.roundTrips, 2);
   });
 
+  it('keeps the last reviewed commit when a triage run records a newer head', async () => {
+    await cli('record-review', ...PR, '--sha', SHA);
+    await cli('record-run', ...PR, '--sha', NEW_SHA, '--route', 'review');
+    const shown = JSON.parse((await cli('show', ...PR)).stdout);
+    assert.equal(shown.lastReviewedSha, SHA);
+    assert.equal(shown.lastSeenSha, NEW_SHA);
+    assert.equal((await cli('record-review', ...PR)).code, EXIT.USAGE, 'a review needs its commit');
+  });
+
   it('does not lose a round trip, a comment, or a run when the mutations race', async () => {
     const env = { PR_SWARM_STATE_DIR: dir };
     await Promise.all([
@@ -180,9 +189,11 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     return runner;
   }
 
-  const perform = (args, { writes, runner }) => run(['perform', ...args], {
+  // By default the fresh re-check before a merge returns the record it was given; a test passes its own to change it.
+  const perform = (args, { writes, runner, refresh = async (record) => record }) => run(['perform', ...args], {
     env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
     runner,
+    refresh,
     now: () => NOW,
   });
 
@@ -258,6 +269,50 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     await assert.rejects(perform(noVerdict, { writes: 'merge', runner }), MergeGuardError);
     await assert.rejects(perform(otherPr, { writes: 'merge', runner }), MergeGuardError);
     await assert.rejects(perform(earlierHead, { writes: 'merge', runner }), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('merge: re-checks the PR on fresh data first, and only when merge is enabled', async () => {
+    const runner = recordingRunner('merged');
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const args = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, ...mergeCmd];
+    let refreshed = 0;
+    const blockedNow = async () => {
+      refreshed += 1;
+      return classify(githubRecord('approvedBlocked'), OPTIONS);
+    };
+    // A dry run reads nothing from the network.
+    assert.equal((await perform(args, { runner, refresh: blockedNow })).code, EXIT.DRY_RUN);
+    assert.equal(refreshed, 0);
+    // The stored record says merge, but the PR is blocked now, so nothing runs.
+    await assert.rejects(perform(args, { writes: 'merge', runner, refresh: blockedNow }), MergeGuardError);
+    assert.equal(refreshed, 1);
+    // The head moved since the verifier passed, so the verdict no longer applies.
+    const moved = async () => ({ ...classify(githubRecord('approvedClean'), OPTIONS), head: NEW_SHA });
+    await assert.rejects(perform(args, { writes: 'merge', runner, refresh: moved }), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('rejects a command that acts on a different PR than the locator, before anything runs', async () => {
+    const runner = recordingRunner();
+    const withKind = ['--class', 'comment', ...PR, '--kind', 'review', '--sha', SHA];
+    const otherPr = ['--', 'gh', 'pr', 'comment', '99', '--repo', 'example-org/example-app', '--body-file', '/tmp/body.md'];
+    const otherRepo = ['--', 'gh', 'pr', 'comment', '12', '--repo', 'example-org/other-app', '--body-file', '/tmp/body.md'];
+    const noTarget = ['--', 'gh', 'pr', 'comment', '--body-file', '/tmp/body.md'];
+    for (const command of [otherPr, otherRepo, noTarget]) {
+      await assert.rejects(perform([...withKind, ...command], { writes: 'comment', runner }), WriteShapeError);
+    }
+    await assert.rejects(perform(['--class', 'review', ...PR, ...otherPr], { writes: 'review', runner }), WriteShapeError);
+    assert.equal(runner.calls.length, 0);
+    const shown = JSON.parse((await run(['show', ...PR], { env: { PR_SWARM_STATE_DIR: dir } })).out);
+    assert.equal(shown.comments.length, 0, 'nothing was recorded for either PR');
+  });
+
+  it('refuses an approval that is not gh pr review --approve, and a review that is', async () => {
+    const runner = recordingRunner();
+    const review = (flag) => ['--', 'gh', 'pr', 'review', '12', '--repo', 'example-org/example-app', flag];
+    await assert.rejects(perform(['--class', 'approval', ...review('--request-changes')], { writes: 'approval', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'review', ...review('--approve')], { writes: 'review', runner }), WriteShapeError);
     assert.equal(runner.calls.length, 0);
   });
 

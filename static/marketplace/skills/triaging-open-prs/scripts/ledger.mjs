@@ -49,7 +49,9 @@ async function readLedgerData(file, pr) {
     text = await readFile(file, 'utf8');
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
-    return { pr, lastSeenSha: null, lastRoute: null, lastRunAt: null, roundTrips: 0, comments: [] };
+    return {
+      pr, lastSeenSha: null, lastReviewedSha: null, lastRoute: null, lastRunAt: null, roundTrips: 0, comments: [],
+    };
   }
   let data;
   try {
@@ -131,6 +133,11 @@ export class Ledger {
     this.data.comments.push({ kind, postedAt, url: url ?? null, sha });
   }
 
+  /** Advance the review cursor. Only a completed review moves it; triage runs use lastSeenSha instead. */
+  recordReview(sha) {
+    this.data.lastReviewedSha = sha;
+  }
+
   recordRun({ sha, route, now }) {
     this.data.lastSeenSha = sha;
     this.data.lastRoute = route;
@@ -193,7 +200,11 @@ const CLASS_COMMANDS = {
   merge: [['gh', 'pr', 'merge']],
 };
 const REVIEW_API_PATH_RE = /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/(reviews|comments)(\/\d+\/replies)?$/;
-const FORCEFUL_PUSH_ARG_RE = /^(-f|--force.*|--delete|-d|\+.*)$/;
+// Options and refspecs that overwrite or delete remote refs: --force*, --delete, --prune, --mirror,
+// a `+src:dst` forced refspec, and a `:dst` refspec with an empty source (which deletes dst).
+const FORCEFUL_PUSH_ARG_RE = /^(-f|--force.*|--delete|-d|--prune|--mirror|\+.*|:.*)$/;
+const APPROVE_FLAGS = new Set(['--approve', '-a']);
+const NON_APPROVE_REVIEW_FLAGS = new Set(['--request-changes', '-r', '--comment', '-c']);
 
 const startsWith = (argv, prefix) => prefix.every((part, i) => argv[i] === part);
 
@@ -221,10 +232,68 @@ export function assertCommandMatchesClass(writeClass, invocation) {
     throw new WriteShapeError(`The ${writeClass} class does not allow: ${argv.slice(0, 3).join(' ')}`);
   }
   if (writeClass === 'push' && argv.slice(2).some((a) => FORCEFUL_PUSH_ARG_RE.test(a))) {
-    throw new WriteShapeError('A push never forces, deletes, or rewrites history');
+    throw new WriteShapeError('A push never forces, deletes, prunes, mirrors, or rewrites history');
   }
-  if (startsWith(argv, ['gh', 'api']) && !argv.some((a) => REVIEW_API_PATH_RE.test(a))) {
+  if (startsWith(argv, ['gh', 'api'])) assertReviewApiCall(argv);
+  if (startsWith(argv, ['gh', 'pr', 'review'])) assertReviewAction(writeClass, argv);
+}
+
+/** `gh api` may only POST to a pull request review or review comment. */
+function assertReviewApiCall(argv) {
+  if (!argv.some((a) => REVIEW_API_PATH_RE.test(a))) {
     throw new WriteShapeError('gh api may only post to a pull request review or review comment');
+  }
+  const methods = argv.flatMap((a, i) => {
+    if (a === '-X' || a === '--method') return [argv[i + 1]];
+    if (a.startsWith('--method=')) return [a.slice('--method='.length)];
+    return a.startsWith('-X') ? [a.slice(2)] : [];
+  });
+  if (methods.some((m) => String(m).toUpperCase() !== 'POST')) {
+    throw new WriteShapeError('gh api may only use POST for a pull request review');
+  }
+}
+
+/** Approving counts toward a merge, so it is its own class: `--approve` only under approval, never under review. */
+function assertReviewAction(writeClass, argv) {
+  const approves = argv.some((a) => APPROVE_FLAGS.has(a));
+  const other = argv.some((a) => NON_APPROVE_REVIEW_FLAGS.has(a));
+  if (writeClass === 'approval' && (!approves || other)) {
+    throw new WriteShapeError('The approval class runs only gh pr review --approve');
+  }
+  if (writeClass === 'review' && approves) {
+    throw new WriteShapeError('An approval runs only as the approval class, not review');
+  }
+}
+
+const normalizeRepo = (repo) => String(repo).toLowerCase().replace(/^https?:\/\//, '').replace(/\.git$/, '');
+
+/** The PR a gh or glab command acts on, or null when the command does not name one. */
+function commandTarget(argv) {
+  const apiPath = argv.find((a) => REVIEW_API_PATH_RE.test(a));
+  if (apiPath) {
+    const [, repo, number] = apiPath.match(/^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)/);
+    return { repo, number: Number(number) };
+  }
+  const flag = argv.findIndex((a) => a === '--repo' || a === '-R');
+  const inline = argv.find((a) => a.startsWith('--repo='));
+  const repo = flag >= 0 ? argv[flag + 1] : inline?.slice('--repo='.length);
+  const number = Number(argv[3]);
+  return repo && Number.isInteger(number) && number > 0 ? { repo, number } : null;
+}
+
+/**
+ * Throw unless a pull request command acts on the PR the ledger locator names. Without this, the
+ * locator and the command can disagree, so the post lands on one PR and the record on another.
+ * @param {{command: string, args: string[]}} invocation
+ * @param {{repo: string, number: number}} locator
+ */
+export function assertTargetMatches(invocation, locator) {
+  const target = commandTarget([invocation.command, ...(invocation.args ?? [])]);
+  if (!target) throw new WriteShapeError('The command must name the pull request it acts on, with its repository and number');
+  const sameRepo = normalizeRepo(target.repo) === normalizeRepo(locator.repo)
+    || normalizeRepo(target.repo).endsWith(`/${normalizeRepo(locator.repo)}`);
+  if (!sameRepo || target.number !== Number(locator.number)) {
+    throw new WriteShapeError(`The command acts on ${target.repo}#${target.number}, not ${locator.repo}#${locator.number}`);
   }
 }
 

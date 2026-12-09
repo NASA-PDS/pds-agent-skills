@@ -74,7 +74,7 @@ A PR merges only when every condition holds. The check runs twice: during triage
 
 1. The review decision is approved by a human, or by an agent review the user directed (see Approvals).
 2. No commit other than a base-branch merge landed after the approval. A commit counts as a base-branch merge only when it has two parents and its second parent is already in the base branch, checked through the GitHub API; a commit subject that says "Merge branch" proves nothing.
-3. All checks are green and none are pending. A completed check is green only when its conclusion is `SUCCESS`, `NEUTRAL`, or `SKIPPED`, the values GitHub itself treats as passing. A check that is expected but has not reported, or that was cancelled, is stale, or has any other or no conclusion, is not green.
+3. All checks are green and none are pending. A completed check is green only when its conclusion is `SUCCESS`, `NEUTRAL`, or `SKIPPED`, the values GitHub itself treats as passing, and a commit status is green only when its state is `SUCCESS`. A check that is expected but has not reported, or that was cancelled, is stale, or has any other or no conclusion, is not green.
 4. The merge state is `CLEAN`. `BLOCKED`, `UNKNOWN`, `DIRTY`, `BEHIND`, and `UNSTABLE` are not mergeable.
 5. The `pr-verifier` verdict is `pass` for the current head commit.
 6. The PR is not a release PR (a title that begins with "Release" or "RC" or contains "release candidate", or a `release/` or `rc/` branch). A title that only mentions the word, such as "Bump the parser to pick up the release fix", is not a release PR.
@@ -124,7 +124,8 @@ State is kept per PR in a JSON file under `$PR_SWARM_STATE_DIR` (default `$HOME/
 ```json
 {
   "pr": "owner/repo#number",
-  "lastSeenSha": "head commit id",
+  "lastSeenSha": "head commit id at the last triage run",
+  "lastReviewedSha": "head commit id of the last completed review",
   "lastRoute": "review",
   "lastRunAt": "2026-01-01T00:00:00Z",
   "roundTrips": 0,
@@ -134,16 +135,17 @@ State is kept per PR in a JSON file under `$PR_SWARM_STATE_DIR` (default `$HOME/
 }
 ```
 
-Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `update-summary`. Every agent reads the ledger before it posts and writes it after. A comment of the same `kind` for the same `lastSeenSha` is never posted twice. `roundTrips` counts completed review and update cycles.
+Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `update-summary`. Every agent reads the ledger before it posts and writes it after. A comment of the same `kind` for the same commit is never posted twice. `roundTrips` counts completed review and update cycles. `lastSeenSha` moves on every triage run; `lastReviewedSha` moves only when a review of that commit is complete (`record-review`), so the reviewer's "changes since the last review" is never cut short by a triage run.
 
 `scripts/ledger.mjs` implements this ledger and the write gate as a tested Node module: `Ledger` (load, save, `shouldPost`, `shouldNudge`, `recordComment`), `createWriteGate` (a write class that is not enabled is a dry run and never reaches the runner), `postComment` (post once per kind and commit), and `guardMerge` (rejects `--admin` and any PR that is not a GitHub, non-release, non-infrastructure PR routed to `merge`).
 
 Agents call the module through `scripts/ledger-cli.mjs` instead of applying these rules by hand. Every command except `guard-merge` and `perform` without `--kind` takes `--provider github|gitlab --repo <owner/name> --number <n>`. Set `PR_SWARM_STATE_DIR` to choose where the ledger lives.
 
-**Every write goes through `perform`.** An agent never runs `gh pr comment`, `gh pr review`, `gh pr merge`, `gh pr update-branch`, `git push`, or the `glab` equivalents directly. It runs `ledger-cli.mjs perform --class <write class> -- <the command>`. The command runs only when its class is listed in the `PR_SWARM_WRITES` environment variable (comma separated: `comment`, `update-branch`, `push`, `review`, `approval`, `merge`); with the variable unset, `perform` prints what it would run and exits 12. This makes the dry run a guarantee of the code instead of an instruction. Only `gh`, `glab`, and `git` can be run, and any `--admin` is rejected. Each class runs only its own commands, checked even in a dry run: `comment` is `gh pr comment`, `gh issue comment`, or `glab mr note`; `review` is `gh pr review`, `glab mr note`, or `gh api` to a pull request's `reviews` or `comments`; `approval` is `gh pr review` or `glab mr approve`; `update-branch` is `gh pr update-branch` or `glab mr rebase`; `push` is `git push` (or `git -C <dir> push`) without any force, delete, or `+` refspec; `merge` is `gh pr merge`. A merge-shaped command under any other class is rejected. The user turns a class on by setting `PR_SWARM_WRITES` when starting the swarm; an agent never sets or changes it.
+**Every write goes through `perform`.** An agent never runs `gh pr comment`, `gh pr review`, `gh pr merge`, `gh pr update-branch`, `git push`, or the `glab` equivalents directly. It runs `ledger-cli.mjs perform --class <write class> -- <the command>`. The command runs only when its class is listed in the `PR_SWARM_WRITES` environment variable (comma separated: `comment`, `update-branch`, `push`, `review`, `approval`, `merge`); with the variable unset, `perform` prints what it would run and exits 12. This makes the dry run a guarantee of the code instead of an instruction. Only `gh`, `glab`, and `git` can be run, and any `--admin` is rejected. Each class runs only its own commands, checked even in a dry run: `comment` is `gh pr comment`, `gh issue comment`, or `glab mr note`; `review` is `gh pr review`, `glab mr note`, or `gh api` to a pull request's `reviews` or `comments`; `approval` is `gh pr review` or `glab mr approve`; `update-branch` is `gh pr update-branch` or `glab mr rebase`; `push` is `git push` (or `git -C <dir> push`) without any force, delete, or `+` refspec; `merge` is `gh pr merge`. A merge-shaped command under any other class is rejected. `approval` runs only `gh pr review --approve` (or `glab mr approve`) and `review` never approves, because an approval counts toward a merge; `glab mr note` is the same write under `comment` and `review`. A push also rejects `--prune`, `--mirror`, and a `:branch` refspec, and `gh api` accepts only POST. The user turns a class on by setting `PR_SWARM_WRITES` when starting the swarm; an agent never sets or changes it.
 
 - A comment needs `--kind` and `--sha`, plus the PR locator. It is posted at most once per kind and commit, the check and the post happen under a per-PR lock so two runs cannot both post, and it is recorded in the ledger once it succeeds.
-- A merge needs `--record-file <triage record json>`, `--verifier-verdict pass|fix|block`, and `--verifier-head <commit>`, the head the verifier passed. The merge guard runs first and rejects a verdict whose head is not the record's current head, so a pass from an earlier commit cannot be reused. It lets only this exact command through: `gh pr merge <the record's number> --repo <the record's repo> --squash`.
+- When the PR locator (`--repo`, `--number`) is given, or a `--kind` is used, the command must act on that same PR (`gh pr <sub> <number> --repo <repo>`, `glab mr <sub> <number> -R <repo>`, or a review API path for it); a command that targets another PR is rejected, so a post and its ledger record cannot land on different PRs.
+- A merge needs `--record-file <triage record json>`, `--verifier-verdict pass|fix|block`, and `--verifier-head <commit>`, the head the verifier passed. When `merge` is enabled, `perform` re-checks the PR on fresh data first (it loads the PR again and classifies it), so a record that has gone stale cannot merge a PR that is now blocked, failing, or changed. The merge guard runs first and rejects a verdict whose head is not the record's current head, so a pass from an earlier commit cannot be reused. It lets only this exact command through: `gh pr merge <the record's number> --repo <the record's repo> --squash`.
 - Every change to the ledger (`record-comment`, `record-run`, `round-trip`, and the record `perform` writes) runs under the per-PR lock and re-reads the file first, so concurrent runs cannot overwrite each other.
 
 | Command | Extra options | Exit code |
@@ -153,6 +155,7 @@ Agents call the module through `scripts/ledger-cli.mjs` instead of applying thes
 | `should-nudge` | `--last-activity <ISO time>` | 0 nudge, 10 skip: nudged since the last activity |
 | `record-comment` | `--kind <kind> --sha <commit> [--url <url>] [--at <ISO time>]` | 0 recorded |
 | `record-run` | `--sha <commit> --route <route>` | 0 recorded |
+| `record-review` | `--sha <commit>` | 0 recorded: a review of that commit is complete |
 | `round-trip` | none | 0, prints the new count |
 | `show` | none | 0, prints the ledger |
 | `guard-merge` | `--record-file <triage record json> --verifier-verdict <v> --verifier-head <commit> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr |
