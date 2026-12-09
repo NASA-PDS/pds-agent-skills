@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import { CliUsageError, EXIT, parseArgv, run } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
-import { MergeGuardError, UnknownWriteClassError } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
+import { MergeGuardError, UnknownWriteClassError, WriteShapeError } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { NOW, OPTIONS, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
 
 const CLI = path.join(SKILL_DIR, 'scripts', 'ledger-cli.mjs');
@@ -94,6 +94,19 @@ describe('#78 ledger command line: runs and round trips', () => {
     assert.equal(shown.roundTrips, 2);
   });
 
+  it('does not lose a round trip, a comment, or a run when the mutations race', async () => {
+    const env = { PR_SWARM_STATE_DIR: dir };
+    await Promise.all([
+      ...Array.from({ length: 6 }, () => run(['round-trip', ...PR], { env })),
+      run(['record-comment', ...PR, '--kind', 'review', '--sha', SHA], { env }),
+      run(['record-run', ...PR, '--sha', SHA, '--route', 'review'], { env }),
+    ]);
+    const shown = JSON.parse((await run(['show', ...PR], { env })).out);
+    assert.equal(shown.roundTrips, 6);
+    assert.equal(shown.comments.length, 1);
+    assert.equal(shown.lastSeenSha, SHA);
+  });
+
   it('shows an empty ledger for a PR it has not seen', async () => {
     const shown = JSON.parse((await cli('show', ...PR)).stdout);
     assert.deepEqual(shown.comments, []);
@@ -108,7 +121,16 @@ describe('#78 ledger command line: merge guard', () => {
 
   it('allows a plain squash merge of a record routed to merge with a passing verdict', async () => {
     const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
-    assert.equal((await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', ...merge)).code, EXIT.OK);
+    const passed = ['--verifier-verdict', 'pass', '--verifier-head', SHA];
+    assert.equal((await cli('guard-merge', '--record-file', file, ...passed, ...merge)).code, EXIT.OK);
+  });
+
+  it('rejects a pass that covers an earlier head, and a pass with no head', async () => {
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const earlier = await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', NEW_SHA, ...merge);
+    assert.equal(earlier.code, EXIT.REJECTED);
+    assert.match(earlier.stderr, /different commit/);
+    assert.equal((await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', ...merge)).code, EXIT.REJECTED);
   });
 
   it('rejects a merge when the verifier verdict is missing or not pass', async () => {
@@ -218,7 +240,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
   it('merge: a dry run without the class, the guard with it, and the exact command only', async () => {
     const runner = recordingRunner('merged');
     const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
-    const base = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', ...mergeCmd];
+    const base = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, ...mergeCmd];
     assert.equal((await perform(base, { runner })).code, EXIT.DRY_RUN);
     assert.equal((await perform(base, { writes: 'comment', runner })).code, EXIT.DRY_RUN);
     assert.equal(runner.calls.length, 0);
@@ -230,10 +252,20 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     const runner = recordingRunner('merged');
     const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
     const noVerdict = ['--class', 'merge', '--record-file', file, ...mergeCmd];
-    const otherPr = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass',
+    const otherPr = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA,
       '--', 'gh', 'pr', 'merge', '99', '--repo', 'example-org/example-app', '--squash'];
+    const earlierHead = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', NEW_SHA, ...mergeCmd];
     await assert.rejects(perform(noVerdict, { writes: 'merge', runner }), MergeGuardError);
     await assert.rejects(perform(otherPr, { writes: 'merge', runner }), MergeGuardError);
+    await assert.rejects(perform(earlierHead, { writes: 'merge', runner }), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('refuses a merge-shaped command under any class but merge, and a command the class does not allow', async () => {
+    const runner = recordingRunner();
+    await assert.rejects(perform(['--class', 'comment', ...PR, '--kind', 'review', '--sha', SHA, ...mergeCmd], { writes: 'comment,merge', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'approval', ...mergeCmd], { writes: 'approval,merge', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'push', '--', 'git', 'push', '--force'], { writes: 'push', runner }), WriteShapeError);
     assert.equal(runner.calls.length, 0);
   });
 });

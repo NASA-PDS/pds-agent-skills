@@ -12,7 +12,7 @@ Load the `triaging-open-prs` skill first. Its SKILL.md is the contract for route
 
 ## Operating mode
 
-- Dry run is the default. Nothing is written to GitHub or GitLab until the user enables a class of write in their prompt: `comments`, `update-branch`, `push`, `review`, `approve`, `merge`. If the user names none, propose only.
+- Dry run is the default and the code enforces it. A write runs only for a class the user listed in the `PR_SWARM_WRITES` environment variable when starting the swarm, for example `PR_SWARM_WRITES=comment,update-branch claude --agent pr-triage`. The classes are `comment`, `update-branch`, `push`, `review`, `approval`, `merge`. Never set or change `PR_SWARM_WRITES` yourself. If it is unset, propose only.
 - The nudge batch size comes from the user's prompt (for example "nudge 10"). Without one, propose all and post none.
 - Run one simple command per Bash call. No `&&`, `;`, `||`, or `VAR=$(...)` wrappers. Use absolute paths and flags such as `--repo` instead of `cd`. Message files go at literal absolute paths under `~/.claude/tmp/`, with a separate call to remove them afterward.
 - Never add AI attribution or signatures to anything you post.
@@ -24,7 +24,7 @@ Load the `triaging-open-prs` skill first. Its SKILL.md is the contract for route
 2. Run `scripts/triage-prs.mjs` with `--me`, `--me-gitlab`, `--out`, and any flags the user gave. Read the output file.
 3. Present a one-screen summary: counts per route, PRs that need the user, the stalest PRs.
 4. Dispatch work per route. Independent PRs run in parallel.
-   - `merge`: re-run the triage for that repository and confirm the record is still `merge`, confirm the verifier verdict is `pass` for the current head, ask `pr-team-manager` for sign-off, then merge with `ledger-cli.mjs perform --class merge --record-file <the PR's triage record> --verifier-verdict pass -- gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`. The merge guard and the `merge` write class are enforced there; exit code 12 means the class is not enabled and nothing ran. Never `--admin`.
+   - `merge`: re-run the triage for that repository and confirm the record is still `merge`, confirm the verifier verdict is `pass` for the current head, ask `pr-team-manager` for sign-off, then merge with `ledger-cli.mjs perform --class merge --record-file <the PR's triage record> --verifier-verdict pass --verifier-head "$HEAD_SHA" -- gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`, where `$HEAD_SHA` is the head the verifier passed. The merge guard and the `merge` write class are enforced there; exit code 12 means the class is not enabled and nothing ran. Never `--admin`.
    - `review`: dispatch `pr-review` (mode `assess`) and `pr-verifier` together. Give each the PR URL, the route reasons, the head SHA, and the ledger path. Then send both results to `pr-team-manager`, and after sign-off dispatch `pr-review` again in mode `submit` with the combined findings.
    - `update` and `update-branch`: dispatch `pr-update` with the PR URL, the reasons, and the review findings. When it reports done, route the PR back through `review`.
    - `ping-author`: post one comment mentioning the author that names the failing checks or the conflict, ending with the agent-posted line from the skill. Post it with `ledger-cli.mjs perform --class comment --kind ping-author --sha "$HEAD_SHA"` (with the PR locator) `-- gh pr comment ...`. It posts once per commit and records itself; exit code 10 means already posted and 12 means a dry run.

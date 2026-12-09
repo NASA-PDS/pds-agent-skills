@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
-  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WRITE_CLASSES,
-  createWriteGate, guardMerge, ledgerPath, postComment, stateDir,
+  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WRITE_CLASSES, WriteShapeError,
+  assertCommandMatchesClass, createWriteGate, guardMerge, ledgerPath, postComment, stateDir,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { NOW, OPTIONS, githubRecord, gitlabRecord } from './helpers.mjs';
 
@@ -14,9 +14,21 @@ const SHA = '1111111111111111111111111111111111111111';
 const NEW_SHA = '2222222222222222222222222222222222222222';
 const REPO = 'example-org/example-app';
 
-const mergeRecord = () => ({ ...classify(githubRecord('approvedClean'), OPTIONS), verifierVerdict: 'pass' });
+const mergeRecord = () => {
+  const rec = classify(githubRecord('approvedClean'), OPTIONS);
+  return { ...rec, verifierVerdict: 'pass', verifierHead: rec.head };
+};
 const mergeCommand = { command: 'gh', args: ['pr', 'merge', '12', '--repo', REPO, '--squash'] };
 const commentCommand = { command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/body.md'] };
+// One command each write class is allowed to run.
+const COMMANDS_BY_CLASS = {
+  comment: commentCommand,
+  'update-branch': { command: 'gh', args: ['pr', 'update-branch', '12', '--repo', REPO] },
+  push: { command: 'git', args: ['push', 'origin', 'feature/retry-backoff'] },
+  review: { command: 'gh', args: ['pr', 'review', '12', '--repo', REPO, '--request-changes', '--body-file', '/tmp/body.md'] },
+  approval: { command: 'gh', args: ['pr', 'review', '12', '--repo', REPO, '--approve', '--body-file', '/tmp/body.md'] },
+  merge: mergeCommand,
+};
 
 function mockRunner(output = 'https://github.com/example-org/example-app/pull/12#issuecomment-1') {
   const calls = [];
@@ -162,8 +174,7 @@ describe('#78 dry run makes no writes', () => {
     it(`never calls the runner for ${writeClass} when it is not enabled`, async () => {
       const runner = mockRunner();
       const gate = createWriteGate({ enabled: [], runner });
-      const invocation = writeClass === 'merge' ? mergeCommand : commentCommand;
-      const outcome = await gate.perform(writeClass, invocation, mergeRecord());
+      const outcome = await gate.perform(writeClass, COMMANDS_BY_CLASS[writeClass], mergeRecord());
       assert.equal(outcome.dryRun, true);
       assert.equal(outcome.executed, false);
       assert.equal(runner.calls.length, 0);
@@ -175,8 +186,35 @@ describe('#78 dry run makes no writes', () => {
     const gate = createWriteGate({ enabled: ['comment'], runner });
     await gate.perform('comment', commentCommand, mergeRecord());
     await gate.perform('merge', mergeCommand, mergeRecord());
-    await gate.perform('approval', commentCommand, mergeRecord());
+    await gate.perform('approval', COMMANDS_BY_CLASS.approval, mergeRecord());
     assert.equal(runner.calls.length, 1);
+  });
+
+  it('runs a command only as the class that allows it', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: WRITE_CLASSES, runner });
+    for (const writeClass of WRITE_CLASSES) {
+      const outcome = await gate.perform(writeClass, COMMANDS_BY_CLASS[writeClass], mergeRecord());
+      assert.equal(outcome.executed, true, writeClass);
+    }
+    assert.equal(runner.calls.length, WRITE_CLASSES.length);
+  });
+
+  it('rejects a command that belongs to another class, even with every class enabled', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: WRITE_CLASSES, runner });
+    for (const writeClass of WRITE_CLASSES.filter((c) => c !== 'comment')) {
+      await assert.rejects(gate.perform(writeClass, COMMANDS_BY_CLASS.comment, mergeRecord()), WriteShapeError, writeClass);
+    }
+    await assert.rejects(gate.perform('comment', COMMANDS_BY_CLASS.push, mergeRecord()), WriteShapeError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('checks the command in a dry run too, so a bad command is caught before anyone enables the class', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: [], runner });
+    await assert.rejects(gate.perform('comment', mergeCommand, mergeRecord()), WriteShapeError);
+    assert.equal(runner.calls.length, 0);
   });
 
   it('rejects an unknown write class', async () => {
@@ -202,6 +240,14 @@ describe('#78 merge guard', () => {
     await assert.rejects(gate.perform('merge', { command: 'gh', args: [...mergeCommand.args, '--admin'] }, mergeRecord()), MergeGuardError);
     await assert.rejects(gate.perform('comment', { command: 'gh', args: [...commentCommand.args, '--admin'] }, mergeRecord()), MergeGuardError);
     assert.equal(runner.calls.length, 0);
+  });
+
+  it('requires the verdict to name the current head, so a pass from an earlier commit cannot be reused', () => {
+    const record = mergeRecord();
+    for (const verifierHead of [undefined, '', NEW_SHA]) {
+      assert.throws(() => guardMerge(mergeCommand, { ...record, verifierHead }), MergeGuardError, String(verifierHead));
+    }
+    assert.doesNotThrow(() => guardMerge(mergeCommand, { ...record, verifierHead: record.head }));
   });
 
   it('requires a passing verifier verdict for the current head', () => {
@@ -247,7 +293,8 @@ describe('#78 merge guard', () => {
     const runner = mockRunner();
     const gate = createWriteGate({ enabled: ['merge'], runner });
     const mr = classify(gitlabRecord(), OPTIONS);
-    await assert.rejects(gate.perform('merge', { command: 'glab', args: ['mr', 'merge', '5'] }, mr), MergeGuardError);
+    // glab mr merge is not a command the merge class allows at all; gh pr merge on a GitLab record fails the guard.
+    await assert.rejects(gate.perform('merge', { command: 'glab', args: ['mr', 'merge', '5'] }, mr), WriteShapeError);
     await assert.rejects(gate.perform('merge', mergeCommand, mr), MergeGuardError);
     assert.equal(runner.calls.length, 0);
   });
@@ -267,5 +314,37 @@ describe('#78 merge guard', () => {
     const outcome = await gate.perform('merge', mergeCommand, mergeRecord());
     assert.equal(outcome.executed, true);
     assert.deepEqual(runner.calls, [mergeCommand]);
+  });
+});
+
+describe('#78 each write class runs only its own commands', () => {
+  const run = (writeClass, command, ...args) => assertCommandMatchesClass(writeClass, { command, args });
+
+  it('never lets a push force, delete, or rewrite history', () => {
+    assert.doesNotThrow(() => run('push', 'git', 'push', 'origin', 'feature/x'));
+    for (const flag of ['--force', '-f', '--force-with-lease', '--delete', '-d', '+feature/x:feature/x']) {
+      assert.throws(() => run('push', 'git', 'push', 'origin', flag), WriteShapeError, flag);
+    }
+  });
+
+  it('treats git -C <dir> push as git push', () => {
+    assert.doesNotThrow(() => run('push', 'git', '-C', '/work/tree', 'push', 'origin', 'feature/x'));
+    assert.throws(() => run('push', 'git', '-C', '/work/tree', 'push', '--force'), WriteShapeError);
+    assert.throws(() => run('push', 'git', '-C', '/work/tree', 'reset', '--hard'), WriteShapeError);
+  });
+
+  it('lets gh api post only to a pull request review or review comment', () => {
+    assert.doesNotThrow(() => run('review', 'gh', 'api', 'repos/example-org/example-app/pulls/12/reviews', '--method', 'POST'));
+    assert.doesNotThrow(() => run('review', 'gh', 'api', 'repos/example-org/example-app/pulls/12/comments'));
+    for (const path of ['repos/example-org/example-app/issues/12', 'repos/example-org/example-app/pulls/12', 'user', 'graphql']) {
+      assert.throws(() => run('review', 'gh', 'api', path), WriteShapeError, path);
+    }
+  });
+
+  it('catches a merge spelled as an API call, a glab command, or under another class', () => {
+    assert.throws(() => run('review', 'gh', 'api', '-X', 'PUT', 'repos/example-org/example-app/pulls/12/merge'), WriteShapeError);
+    assert.throws(() => run('comment', 'glab', 'mr', 'merge', '5'), WriteShapeError);
+    assert.throws(() => run('approval', 'gh', 'pr', 'merge', '12', '--repo', REPO, '--squash'), WriteShapeError);
+    assert.doesNotThrow(() => run('merge', 'gh', 'pr', 'merge', '12', '--repo', REPO, '--squash'));
   });
 });

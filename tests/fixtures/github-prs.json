@@ -68,6 +68,30 @@
         { "__typename": "CheckRun", "name": "integration", "status": "COMPLETED", "conclusion": "STALE" }
       ]
     },
+    "skippedCheck": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "CheckRun", "name": "deploy-preview", "status": "COMPLETED", "conclusion": "SKIPPED" }
+      ]
+    },
+    "neutralCheck": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "CheckRun", "name": "lint-notes", "status": "COMPLETED", "conclusion": "NEUTRAL" }
+      ]
+    },
+    "unknownConclusionCheck": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "CheckRun", "name": "future-check", "status": "COMPLETED", "conclusion": "SOMETHING_NEW" }
+      ]
+    },
+    "missingConclusionCheck": {
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+        { "__typename": "CheckRun", "name": "odd-check", "status": "COMPLETED" }
+      ]
+    },
     "failingChecks": {
       "reviewDecision": "REVIEW_REQUIRED",
       "latestReviews": [],

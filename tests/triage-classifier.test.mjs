@@ -64,10 +64,18 @@ describe('#74 merge gate', () => {
     assert.match(rec.reasons.join(' '), /approval predates latest commit/);
   });
 
+  for (const name of ['skippedCheck', 'neutralCheck']) {
+    it(`treats ${name} as green, the way GitHub does: a skipped or neutral check does not block a merge`, () => {
+      assert.equal(route(name).route, 'merge');
+    });
+  }
+
   for (const [name, expectedRoute] of [
     ['expectedStatusContext', 'skip'],
     ['cancelledCheck', 'ping-author'],
     ['staleCheck', 'ping-author'],
+    ['unknownConclusionCheck', 'ping-author'],
+    ['missingConclusionCheck', 'ping-author'],
   ]) {
     it(`never routes ${name} to merge: an expected, cancelled, or stale check is not green`, () => {
       const rec = route(name);

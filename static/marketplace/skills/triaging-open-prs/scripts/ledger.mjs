@@ -16,6 +16,7 @@ import { isInfraRepo, isReleasePr } from './triage-prs.mjs';
 export class LedgerError extends Error {}
 export class MergeGuardError extends Error {}
 export class UnknownWriteClassError extends Error {}
+export class WriteShapeError extends Error {}
 
 export const WRITE_CLASSES = ['comment', 'update-branch', 'push', 'review', 'approval', 'merge'];
 export const COMMENT_KINDS = ['stale-nudge', 'ping-author', 'review', 'approval', 'update-summary'];
@@ -170,10 +171,60 @@ export function guardMerge(invocation, record) {
   if (record.verifierVerdict !== 'pass') {
     throw new MergeGuardError('A passing pr-verifier verdict for the current head is required to merge');
   }
+  // A pass from an earlier head says nothing about the commits since, so the verdict must name this head.
+  if (!record.verifierHead || record.verifierHead !== record.head) {
+    throw new MergeGuardError('The pr-verifier verdict covers a different commit than the current head');
+  }
   // The command must target exactly the PR that was classified, in the squash form, with no other flags.
   const expected = ['gh', 'pr', 'merge', String(record.number), '--repo', record.repo, '--squash'];
   if (argv.length !== expected.length || argv.some((a, i) => a !== expected[i])) {
     throw new MergeGuardError(`The merge command must be exactly: ${expected.join(' ')}`);
+  }
+}
+
+// The commands each write class may run. Anything else is rejected, so a class cannot be used to run
+// a different kind of write, and in particular a merge can only ever run as the merge class.
+const CLASS_COMMANDS = {
+  comment: [['gh', 'pr', 'comment'], ['gh', 'issue', 'comment'], ['glab', 'mr', 'note']],
+  'update-branch': [['gh', 'pr', 'update-branch'], ['glab', 'mr', 'rebase']],
+  push: [['git', 'push']],
+  review: [['gh', 'pr', 'review'], ['gh', 'api'], ['glab', 'mr', 'note']],
+  approval: [['gh', 'pr', 'review'], ['glab', 'mr', 'approve']],
+  merge: [['gh', 'pr', 'merge']],
+};
+const REVIEW_API_PATH_RE = /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/(reviews|comments)(\/\d+\/replies)?$/;
+const FORCEFUL_PUSH_ARG_RE = /^(-f|--force.*|--delete|-d|\+.*)$/;
+
+const startsWith = (argv, prefix) => prefix.every((part, i) => argv[i] === part);
+
+/** `git -C <dir> push` is the same command as `git push` run somewhere else. */
+function withoutGitDirectory(argv) {
+  return argv[0] === 'git' && argv[1] === '-C' ? ['git', ...argv.slice(3)] : argv;
+}
+
+function looksLikeMerge(argv) {
+  return startsWith(argv, ['gh', 'pr', 'merge']) || startsWith(argv, ['glab', 'mr', 'merge'])
+    || argv.some((a) => /\/merge$/.test(a));
+}
+
+/**
+ * Throw unless the command is one this write class may run.
+ * @param {string} writeClass
+ * @param {{command: string, args: string[]}} invocation
+ */
+export function assertCommandMatchesClass(writeClass, invocation) {
+  const argv = withoutGitDirectory([invocation.command, ...(invocation.args ?? [])]);
+  if (writeClass !== 'merge' && looksLikeMerge(argv)) {
+    throw new WriteShapeError(`A merge may only run as the merge class, not ${writeClass}`);
+  }
+  if (!CLASS_COMMANDS[writeClass].some((prefix) => startsWith(argv, prefix))) {
+    throw new WriteShapeError(`The ${writeClass} class does not allow: ${argv.slice(0, 3).join(' ')}`);
+  }
+  if (writeClass === 'push' && argv.slice(2).some((a) => FORCEFUL_PUSH_ARG_RE.test(a))) {
+    throw new WriteShapeError('A push never forces, deletes, or rewrites history');
+  }
+  if (startsWith(argv, ['gh', 'api']) && !argv.some((a) => REVIEW_API_PATH_RE.test(a))) {
+    throw new WriteShapeError('gh api may only post to a pull request review or review comment');
   }
 }
 
@@ -195,6 +246,7 @@ export function createWriteGate({ enabled = [], runner }) {
       if ([invocation.command, ...(invocation.args ?? [])].some((a) => /^--admin\b/.test(a))) {
         throw new MergeGuardError('--admin is never allowed');
       }
+      assertCommandMatchesClass(writeClass, invocation); // checked in a dry run too, so a bad command shows up early
       if (!on.has(writeClass)) return { executed: false, dryRun: true, invocation };
       if (writeClass === 'merge') guardMerge(invocation, record);
       const result = await runner(invocation);

@@ -184,8 +184,10 @@ async function loadGithub(repo, number) {
   return normalizeGithub(repo, pr, await verifiedBaseMergesFor(repo, pr));
 }
 
-const FAILING_CONCLUSIONS = new Set(
-  ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE']);
+// The only completed conclusions that count as green. GitHub itself treats NEUTRAL and SKIPPED as passing
+// (a conditional job that did not run), and the merge state must also be CLEAN. Anything else, including a
+// value GitHub adds later or a missing one, is not green.
+const GREEN_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 
 /** Count the checks that failed or are not finished. EXPECTED means a required check has not reported. */
 function summarizeChecks(rollup = []) {
@@ -197,7 +199,7 @@ function summarizeChecks(rollup = []) {
       else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending++;
     } else if (c.status !== 'COMPLETED') {
       pending++;
-    } else if (FAILING_CONCLUSIONS.has(c.conclusion)) {
+    } else if (!GREEN_CONCLUSIONS.has(c.conclusion)) {
       failing.push(c.name);
     }
   }

@@ -14,7 +14,7 @@ Follow the `triaging-open-prs` skill's SKILL.md (contract) and `standards.md`. Y
 
 - Run one simple command per Bash call. No `&&`, `;`, `||`, or `VAR=$(...)` wrappers. Review bodies go in files at literal absolute paths under `~/.claude/tmp/`, passed with `--body-file`, and removed in a separate call.
 - Never add AI attribution or signatures. Comments are short and specific, cite the standard ID where one applies, and link the file and line.
-- Dry run is the default. Posting a review, approving, and merging each require the user to have enabled `review`, `approve`, or `merge`.
+- Dry run is the default and `ledger-cli.mjs perform` enforces it. Posting a review, approving, and merging run only when the user listed `review`, `approval`, or `merge` in `PR_SWARM_WRITES`. Never set or change that variable yourself.
 - Never merge a release PR, an infrastructure repository PR, or any GitLab MR. Never use `--admin`. `BLOCKED` is not mergeable.
 - The user cannot approve a PR they authored. If the author is the user, return findings for `pr-update` and do not approve.
 
@@ -43,9 +43,9 @@ Decision rules:
 
 You receive your assess record and the `pr-verifier` verdict, both signed off by `pr-team-manager`.
 
-- Verifier verdict `block`, or your decision `request-changes`: post the findings as inline comments in one review submitted as changes requested (`gh pr review "$PR_NUMBER" --repo "$REPO" --request-changes --body-file "$BODY_FILE"` plus inline comments through the review API). On a GitLab MR, post discussion comments with `glab mr note`.
+- Verifier verdict `block`, or your decision `request-changes`: post the findings as inline comments in one review submitted as changes requested: `ledger-cli.mjs perform --class review -- gh pr review "$PR_NUMBER" --repo "$REPO" --request-changes --body-file "$BODY_FILE"`, plus the inline comments through `perform --class review -- gh api repos/<owner>/<repo>/pulls/<number>/reviews ...`. On a GitLab MR, post discussion comments with `perform --class review -- glab mr note ...`. Exit code 12 means `review` is not enabled and nothing was posted; return the findings as proposed.
 - `minor-fixes` or verifier `fix`: do not approve yet. Return the fixes for `pr-triage` to send to `pr-update`. After the update, `pr-triage` runs you again.
-- `approve` with verifier `pass`: submit an approval whose body states that it is an agent-assisted review directed by the user, names the user, and lists what was verified (diff reviewed, linked issue matched, test evidence found, checks green). Then merge only if the merge gate in the skill passes on fresh data, and only through `ledger-cli.mjs perform --class merge --record-file <fresh triage record> --verifier-verdict pass -- gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`. That command enforces the `merge` write class and the merge guard; exit code 12 means merge is not enabled and nothing ran. Post the review and the approval the same way, with `perform --class review` and `perform --class approval`.
+- `approve` with verifier `pass`: submit an approval whose body states that it is an agent-assisted review directed by the user, names the user, and lists what was verified (diff reviewed, linked issue matched, test evidence found, checks green), with `ledger-cli.mjs perform --class approval --kind approval --sha "$HEAD_SHA"` (and the PR locator) `-- gh pr review "$PR_NUMBER" --repo "$REPO" --approve --body-file "$BODY_FILE"`. Then merge only if the merge gate in the skill passes on fresh data, and only through `ledger-cli.mjs perform --class merge --record-file <fresh triage record> --verifier-verdict pass --verifier-head "$HEAD_SHA" -- gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`, where `$HEAD_SHA` is the head the verifier passed. That command enforces the `merge` write class, the merge guard, and that the verdict covers the current head; exit code 12 means merge is not enabled and nothing ran.
 - Respect the round-trip cap in the ledger: after 2 review and update round trips, stop and escalate.
 - Record each posted comment and the new `roundTrips` in the ledger.
 

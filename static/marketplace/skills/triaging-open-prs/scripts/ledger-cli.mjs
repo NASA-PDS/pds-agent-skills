@@ -10,8 +10,8 @@
 //   node ledger-cli.mjs record-run     ... --sha <commit> --route <route>
 //   node ledger-cli.mjs round-trip     ...
 //   node ledger-cli.mjs guard-merge    --record-file <triage record json> --verifier-verdict <pass|fix|block>
-//                                      -- gh pr merge <n> --repo <r> --squash
-//   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verifier-verdict <v>]
+//                                      --verifier-head <commit the verdict covers> -- gh pr merge <n> --repo <r> --squash
+//   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verifier-verdict <v> --verifier-head <sha>]
 //                                      [--provider github --repo owner/name --number 12 --kind <kind> --sha <commit>]
 //                                      -- <gh|glab|git command>
 //
@@ -31,7 +31,8 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
-  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, createWriteGate, guardMerge, postComment, stateDir,
+  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, createWriteGate, guardMerge,
+  postComment, stateDir,
 } from './ledger.mjs';
 
 export class CliUsageError extends Error {}
@@ -102,8 +103,20 @@ async function readRecord(options) {
     }
     throw err;
   }
-  const verdict = options['verifier-verdict'];
-  return verdict === undefined ? record : { ...record, verifierVerdict: verdict };
+  return {
+    ...record,
+    ...(options['verifier-verdict'] === undefined ? {} : { verifierVerdict: options['verifier-verdict'] }),
+    ...(options['verifier-head'] === undefined ? {} : { verifierHead: options['verifier-head'] }),
+  };
+}
+
+/** Change and save the ledger under the per-PR lock, re-reading it first so no other run's change is lost. */
+async function mutate(ledger, change) {
+  await ledger.withLock(async () => {
+    await ledger.reload();
+    change();
+    await ledger.save();
+  });
 }
 
 function enabledWrites(env) {
@@ -187,19 +200,16 @@ export async function run(argv, { env = process.env, now = () => Date.now(), run
     case 'record-comment': {
       need(options, 'kind', 'sha');
       const at = options.at ?? new Date(now()).toISOString();
-      ledger.recordComment({ kind: options.kind, sha: options.sha, url: options.url, postedAt: at });
-      await ledger.save();
+      await mutate(ledger, () => ledger.recordComment({ kind: options.kind, sha: options.sha, url: options.url, postedAt: at }));
       return { code: EXIT.OK, out: `recorded ${options.kind} for ${options.sha}` };
     }
     case 'record-run': {
       need(options, 'sha', 'route');
-      ledger.recordRun({ sha: options.sha, route: options.route, now: now() });
-      await ledger.save();
+      await mutate(ledger, () => ledger.recordRun({ sha: options.sha, route: options.route, now: now() }));
       return { code: EXIT.OK, out: `recorded run at ${options.sha}` };
     }
     case 'round-trip': {
-      ledger.completeRoundTrip();
-      await ledger.save();
+      await mutate(ledger, () => ledger.completeRoundTrip());
       return { code: EXIT.OK, out: String(ledger.roundTrips) };
     }
     default:
@@ -213,7 +223,7 @@ async function main() {
     if (out) console.log(out);
     process.exit(code);
   } catch (err) {
-    if (err instanceof MergeGuardError) {
+    if (err instanceof MergeGuardError || err instanceof WriteShapeError) {
       console.error(`merge rejected: ${err.message}`);
       process.exit(EXIT.REJECTED);
     }

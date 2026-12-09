@@ -74,7 +74,7 @@ A PR merges only when every condition holds. The check runs twice: during triage
 
 1. The review decision is approved by a human, or by an agent review the user directed (see Approvals).
 2. No commit other than a base-branch merge landed after the approval. A commit counts as a base-branch merge only when it has two parents and its second parent is already in the base branch, checked through the GitHub API; a commit subject that says "Merge branch" proves nothing.
-3. All checks are green and none are pending. A check that is expected but has not reported, or that was cancelled or is stale, is not green.
+3. All checks are green and none are pending. A completed check is green only when its conclusion is `SUCCESS`, `NEUTRAL`, or `SKIPPED`, the values GitHub itself treats as passing. A check that is expected but has not reported, or that was cancelled, is stale, or has any other or no conclusion, is not green.
 4. The merge state is `CLEAN`. `BLOCKED`, `UNKNOWN`, `DIRTY`, `BEHIND`, and `UNSTABLE` are not mergeable.
 5. The `pr-verifier` verdict is `pass` for the current head commit.
 6. The PR is not a release PR (a title that begins with "Release" or "RC" or contains "release candidate", or a `release/` or `rc/` branch). A title that only mentions the word, such as "Bump the parser to pick up the release fix", is not a release PR.
@@ -140,21 +140,22 @@ Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `upda
 
 Agents call the module through `scripts/ledger-cli.mjs` instead of applying these rules by hand. Every command except `guard-merge` and `perform` without `--kind` takes `--provider github|gitlab --repo <owner/name> --number <n>`. Set `PR_SWARM_STATE_DIR` to choose where the ledger lives.
 
-**Every write goes through `perform`.** An agent never runs `gh pr comment`, `gh pr review`, `gh pr merge`, `gh pr update-branch`, `git push`, or the `glab` equivalents directly. It runs `ledger-cli.mjs perform --class <write class> -- <the command>`. The command runs only when its class is listed in the `PR_SWARM_WRITES` environment variable (comma separated: `comment`, `update-branch`, `push`, `review`, `approval`, `merge`); with the variable unset, `perform` prints what it would run and exits 12. This makes the dry run a guarantee of the code instead of an instruction. Only `gh`, `glab`, and `git` can be run, and any `--admin` is rejected.
+**Every write goes through `perform`.** An agent never runs `gh pr comment`, `gh pr review`, `gh pr merge`, `gh pr update-branch`, `git push`, or the `glab` equivalents directly. It runs `ledger-cli.mjs perform --class <write class> -- <the command>`. The command runs only when its class is listed in the `PR_SWARM_WRITES` environment variable (comma separated: `comment`, `update-branch`, `push`, `review`, `approval`, `merge`); with the variable unset, `perform` prints what it would run and exits 12. This makes the dry run a guarantee of the code instead of an instruction. Only `gh`, `glab`, and `git` can be run, and any `--admin` is rejected. Each class runs only its own commands, checked even in a dry run: `comment` is `gh pr comment`, `gh issue comment`, or `glab mr note`; `review` is `gh pr review`, `glab mr note`, or `gh api` to a pull request's `reviews` or `comments`; `approval` is `gh pr review` or `glab mr approve`; `update-branch` is `gh pr update-branch` or `glab mr rebase`; `push` is `git push` (or `git -C <dir> push`) without any force, delete, or `+` refspec; `merge` is `gh pr merge`. A merge-shaped command under any other class is rejected. The user turns a class on by setting `PR_SWARM_WRITES` when starting the swarm; an agent never sets or changes it.
 
 - A comment needs `--kind` and `--sha`, plus the PR locator. It is posted at most once per kind and commit, the check and the post happen under a per-PR lock so two runs cannot both post, and it is recorded in the ledger once it succeeds.
-- A merge needs `--record-file <triage record json>` and `--verifier-verdict pass|fix|block`. The merge guard runs first and lets only this exact command through: `gh pr merge <the record's number> --repo <the record's repo> --squash`.
+- A merge needs `--record-file <triage record json>`, `--verifier-verdict pass|fix|block`, and `--verifier-head <commit>`, the head the verifier passed. The merge guard runs first and rejects a verdict whose head is not the record's current head, so a pass from an earlier commit cannot be reused. It lets only this exact command through: `gh pr merge <the record's number> --repo <the record's repo> --squash`.
+- Every change to the ledger (`record-comment`, `record-run`, `round-trip`, and the record `perform` writes) runs under the per-PR lock and re-reads the file first, so concurrent runs cannot overwrite each other.
 
 | Command | Extra options | Exit code |
 |---|---|---|
-| `perform` | `--class <write class> [--record-file <json> --verifier-verdict <v>] [--kind <kind> --sha <commit>] -- <command>` | 0 ran, 10 comment already posted, 11 merge rejected, 12 dry run (class not enabled), 13 the command failed |
+| `perform` | `--class <write class> [--record-file <json> --verifier-verdict <v> --verifier-head <commit>] [--kind <kind> --sha <commit>] -- <command>` | 0 ran, 10 comment already posted, 11 merge rejected, 12 dry run (class not enabled), 13 the command failed |
 | `should-post` | `--kind <kind> --sha <commit>` | 0 post, 10 skip: already posted for this commit |
 | `should-nudge` | `--last-activity <ISO time>` | 0 nudge, 10 skip: nudged since the last activity |
 | `record-comment` | `--kind <kind> --sha <commit> [--url <url>] [--at <ISO time>]` | 0 recorded |
 | `record-run` | `--sha <commit> --route <route>` | 0 recorded |
 | `round-trip` | none | 0, prints the new count |
 | `show` | none | 0, prints the ledger |
-| `guard-merge` | `--record-file <triage record json> --verifier-verdict <v> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr |
+| `guard-merge` | `--record-file <triage record json> --verifier-verdict <v> --verifier-head <commit> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr |
 
 Exit code 2 means bad arguments or an unreadable ledger; stop and report it. Use `should-post` and `should-nudge` only to decide whether to propose a comment in a dry run; `perform` repeats the check itself. `record-comment` and `guard-merge` are for tooling that cannot call `perform`. The test suite in `tests/` checks the commands and the module.
 
