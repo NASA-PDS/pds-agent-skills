@@ -21,14 +21,14 @@ export const WRITE_CLASSES = ['comment', 'update-branch', 'push', 'review', 'app
 export const COMMENT_KINDS = ['stale-nudge', 'ping-author', 'review', 'approval', 'update-summary'];
 
 const REPO_RE = /^[\w.-]+(\/[\w.-]+)+$/;
-const PROVIDERS = ['github', 'gitlab'];
+const PROVIDERS = new Set(['github', 'gitlab']);
 
 export function stateDir(env = process.env) {
   return env.PR_SWARM_STATE_DIR ?? path.join(env.HOME ?? homedir(), '.pr-swarm');
 }
 
 export function ledgerPath(dir, provider, repo, number) {
-  if (!PROVIDERS.includes(provider)) throw new LedgerError(`Unknown provider: ${provider}`);
+  if (!PROVIDERS.has(provider)) throw new LedgerError(`Unknown provider: ${provider}`);
   if (!REPO_RE.test(repo) || repo.split('/').some((seg) => seg === '.' || seg === '..')) {
     throw new LedgerError(`Invalid repository path: ${repo}`);
   }

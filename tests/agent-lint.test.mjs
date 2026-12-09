@@ -61,8 +61,11 @@ describe('#75 agent definitions', () => {
         assert.ok(fm.description && fm.description.length >= 40, 'description is meaningful');
       });
 
-      it('lists only known tools', () => {
-        if (fm.tools === undefined) return;
+      it('lists only known tools', (t) => {
+        if (fm.tools === undefined) {
+          t.skip('the agent does not declare a tools list');
+          return;
+        }
         const tools = fm.tools.split(',').map((t) => t.trim()).filter(Boolean);
         assert.ok(tools.length > 0, 'tools is not empty when present');
         for (const t of tools) assert.ok(KNOWN_TOOLS.has(t), `unknown tool ${t}`);

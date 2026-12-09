@@ -184,6 +184,28 @@ describe('#74 arguments and entry point', () => {
     assert.throws(() => parseArgs(['--me', 'a', '--no-gitlab', '--stale-days', '0'], {}), /--stale-days/);
   });
 
+  it('treats an inherited object name such as toString as an unknown flag', () => {
+    assert.throws(() => parseArgs(['--me', 'a', 'toString'], {}), /Unknown argument: toString/);
+    assert.throws(() => parseArgs(['--me', 'a', 'constructor'], {}), /Unknown argument: constructor/);
+  });
+
+  it('parses every value flag and rejects a missing GitLab host', () => {
+    const args = parseArgs(['--me', 'a', '--me-gitlab', 'b', '--owner', 'o', '--repo', 'o/r1', '--repo', 'o/r2',
+      '--out', 'x.json', '--stale-days', '30', '--gitlab-host', 'gitlab.example.com', '--gitlab-group', 'g',
+      '--report-file', 'r.json', '--report-window-days', '3'], {});
+    assert.equal(args.me, 'a');
+    assert.equal(args.meGitlab, 'b');
+    assert.equal(args.owner, 'o');
+    assert.deepEqual(args.repos, ['o/r1', 'o/r2']);
+    assert.equal(args.out, 'x.json');
+    assert.equal(args.staleDays, 30);
+    assert.equal(args.gitlabHost, 'gitlab.example.com');
+    assert.equal(args.gitlabGroup, 'g');
+    assert.equal(args.reportFile, 'r.json');
+    assert.equal(args.reportWindowDays, 3);
+    assert.throws(() => parseArgs(['--me', 'a'], {}), /GitLab host not set/);
+  });
+
   it('still runs as a command: exits 2 with a message when --me is missing', async () => {
     const script = path.join(SKILL_DIR, 'scripts', 'triage-prs.mjs');
     await assert.rejects(run(process.execPath, [script]), (err) => {

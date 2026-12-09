@@ -31,7 +31,7 @@ export class CliCommandError extends Error {}
 const INFRA_REPO_RE = /(^|[-_])infra([-_]|$)|terraform/i;
 // A release PR names itself as one ("Release sweeper 1.7.7", "Release candidate/1.7.7"),
 // not any PR that mentions the word "release" somewhere in its title.
-const RELEASE_TITLE_RE = /^\s*(release|rc)\b|release candidate/i;
+const RELEASE_TITLE_RE = /(?:^\s*(?:release|rc)\b)|(?:release candidate)/i;
 const RELEASE_BRANCH_RE = /^(release|rc)[/_-]/i;
 const BOT_RE = /dependabot|renovate|\[bot\]|^app\//i;
 
@@ -47,28 +47,19 @@ export function isInfraRepo(repo) {
 const CONCURRENCY = 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export function parseArgs(argv, env = process.env) {
-  const args = {
-    owner: 'NASA-PDS', repos: [], me: null, meGitlab: null, out: null, staleDays: 14,
-    gitlab: true, gitlabHost: env.PR_SWARM_GITLAB_HOST ?? null, gitlabGroup: 'nasa-pds',
-    reportFile: null, reportWindowDays: 7,
-  };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--me') args.me = argv[++i];
-    else if (a === '--me-gitlab') args.meGitlab = argv[++i];
-    else if (a === '--owner') args.owner = argv[++i];
-    else if (a === '--repo') args.repos.push(argv[++i]);
-    else if (a === '--out') args.out = argv[++i];
-    else if (a === '--stale-days') args.staleDays = Number(argv[++i]);
-    else if (a === '--gitlab-host') args.gitlabHost = argv[++i];
-    else if (a === '--gitlab-group') args.gitlabGroup = argv[++i];
-    else if (a === '--no-gitlab') args.gitlab = false;
-    else if (a === '--report-file') args.reportFile = argv[++i];
-    else if (a === '--report-window-days') args.reportWindowDays = Number(argv[++i]);
-    else throw new TriageArgumentError(`Unknown argument: ${a}`);
-  }
-  if (!Number.isFinite(args.reportWindowDays) || args.reportWindowDays <= 0) {
+// Flags that take one value, mapped to the option they set.
+const TEXT_FLAGS = {
+  '--me': 'me', '--me-gitlab': 'meGitlab', '--owner': 'owner', '--out': 'out',
+  '--gitlab-host': 'gitlabHost', '--gitlab-group': 'gitlabGroup', '--report-file': 'reportFile',
+};
+const NUMBER_FLAGS = { '--stale-days': 'staleDays', '--report-window-days': 'reportWindowDays' };
+
+function isPositiveNumber(value) {
+  return Number.isFinite(value) && value > 0;
+}
+
+function validateArgs(args) {
+  if (!isPositiveNumber(args.reportWindowDays)) {
     throw new TriageArgumentError('--report-window-days must be a positive number');
   }
   if (!args.me) throw new TriageArgumentError('--me <github-login> is required');
@@ -76,9 +67,32 @@ export function parseArgs(argv, env = process.env) {
     throw new TriageArgumentError(
       'GitLab host not set: pass --gitlab-host, set PR_SWARM_GITLAB_HOST, or use --no-gitlab');
   }
-  if (!Number.isFinite(args.staleDays) || args.staleDays <= 0) {
+  if (!isPositiveNumber(args.staleDays)) {
     throw new TriageArgumentError('--stale-days must be a positive number');
   }
+}
+
+export function parseArgs(argv, env = process.env) {
+  const args = {
+    owner: 'NASA-PDS', repos: [], me: null, meGitlab: null, out: null, staleDays: 14,
+    gitlab: true, gitlabHost: env.PR_SWARM_GITLAB_HOST ?? null, gitlabGroup: 'nasa-pds',
+    reportFile: null, reportWindowDays: 7,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (Object.hasOwn(TEXT_FLAGS, flag)) {
+      args[TEXT_FLAGS[flag]] = argv[++i];
+    } else if (Object.hasOwn(NUMBER_FLAGS, flag)) {
+      args[NUMBER_FLAGS[flag]] = Number(argv[++i]);
+    } else if (flag === '--repo') {
+      args.repos.push(argv[++i]);
+    } else if (flag === '--no-gitlab') {
+      args.gitlab = false;
+    } else {
+      throw new TriageArgumentError(`Unknown argument: ${flag}`);
+    }
+  }
+  validateArgs(args);
   return args;
 }
 
@@ -94,11 +108,12 @@ async function cli(command, args) {
 async function pool(items, worker) {
   const results = new Array(items.length);
   let next = 0;
+  // Each lane takes the next unclaimed item, then calls itself, so at most CONCURRENCY run at once.
   async function lane() {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await worker(items[i]);
-    }
+    if (next >= items.length) return;
+    const i = next++;
+    results[i] = await worker(items[i]);
+    await lane();
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, lane));
   return results;
@@ -207,12 +222,15 @@ export function normalizeGitlab(mr, detail, approvals) {
   const status = detail.detailed_merge_status;
   const approved = (approvals.approved_by ?? []).length > 0 && (approvals.approvals_left ?? 0) === 0;
   const hasReviewers = (detail.reviewers ?? []).length > 0;
+  let reviewDecision = 'NONE';
+  if (approved) reviewDecision = 'APPROVED';
+  else if (hasReviewers) reviewDecision = 'REVIEW_REQUIRED';
   const [, repoPath] = mr.references.full.match(/^(.*)!\d+$/);
   return {
     provider: 'gitlab', repo: repoPath, number: mr.iid, title: mr.title, url: mr.web_url,
     author: mr.author.username, isDraft: Boolean(mr.draft), head: mr.sha,
     headRef: mr.source_branch, createdAt: mr.created_at, updatedAt: mr.updated_at,
-    reviewDecision: approved ? 'APPROVED' : (hasReviewers ? 'REVIEW_REQUIRED' : 'NONE'),
+    reviewDecision,
     changesRequestedBy: [], failingChecks: failing, pendingChecks: pending,
     conflicting: Boolean(detail.has_conflicts) || status === 'conflict',
     behind: status === 'need_rebase',
@@ -226,74 +244,76 @@ export function normalizeGitlab(mr, detail, approvals) {
 
 // -------------------------------------------------------- classification
 
+/** A routing decision: the route and the reasons behind it. */
+function decision(route, ...reasons) {
+  return { route, reasons };
+}
+
+function classifyDraft(rec, stale, idleDays) {
+  return stale ? decision('nudge-draft', `draft idle ${idleDays} days`) : decision('skip', 'draft');
+}
+
+function needsChanges(rec) {
+  return rec.reviewDecision === 'CHANGES_REQUESTED'
+    || rec.changesRequestedBy.length > 0
+    || rec.unresolvedDiscussions;
+}
+
+function changesReason(rec) {
+  if (rec.unresolvedDiscussions) return 'unresolved discussions';
+  return `changes requested by ${rec.changesRequestedBy.join(', ') || 'a reviewer'}`;
+}
+
+/** Conflicts, failing checks, requested changes, or a branch behind its base. Null when none apply. */
+function classifyBlocked(rec, mine) {
+  const fixer = mine ? 'update' : 'ping-author';
+  if (rec.conflicting) return decision(fixer, 'merge conflict');
+  if (rec.failingChecks.length) return decision(fixer, `failing checks: ${rec.failingChecks.join(', ')}`);
+  if (needsChanges(rec)) return decision('update', changesReason(rec));
+  if (rec.behind) return decision('update-branch', 'branch behind base');
+  return null;
+}
+
+/** The merge gate for an approved PR. Only the last line routes to merge. */
+function classifyApproved(rec) {
+  if (rec.staleApproval) return decision('review', 'approval predates latest commit');
+  if (rec.pendingChecks) return decision('skip', 'approved but checks still running');
+  if (!rec.mergeClean) {
+    return decision('skip', `approved but merge state is ${rec.mergeState}, not CLEAN`
+      + ' (branch protection or code-owner review outstanding)');
+  }
+  if (isInfraRepo(rec.repo)) {
+    return decision('escalate-human', 'approved and clean; infra repo needs human confirmation to merge');
+  }
+  if (!rec.approvalFreshnessKnown) {
+    return decision('escalate-human', 'approval freshness unverifiable; needs human confirmation to merge');
+  }
+  return decision('merge', 'approved, approval current, checks green, merge state CLEAN');
+}
+
+function classifyUnreviewed(rec, mine) {
+  const reasons = [rec.reviewDecision === 'NONE' ? 'no reviews' : `review decision ${rec.reviewDecision}`];
+  if (mine) reasons.push('own PR: assess only, another reviewer must approve');
+  return decision('review', ...reasons);
+}
+
+function decide(rec, { mine, stale, idleDays }) {
+  if (rec.isDraft) return classifyDraft(rec, stale, idleDays);
+  if (isReleasePr(rec)) return decision('escalate-human', 'release PR: never auto-merged');
+  const blocked = classifyBlocked(rec, mine);
+  if (blocked) return blocked;
+  if (rec.reviewDecision === 'APPROVED') return classifyApproved(rec);
+  return classifyUnreviewed(rec, mine);
+}
+
 export function classify(rec, { me, meGitlab, staleDays, now }) {
-  const reasons = [];
   const myLogin = rec.provider === 'gitlab' ? meGitlab : me;
   const mine = Boolean(myLogin) && rec.author.toLowerCase() === myLogin.toLowerCase();
   const idleDays = Math.floor((now - Date.parse(rec.updatedAt)) / DAY_MS);
   const ageDays = Math.floor((now - Date.parse(rec.createdAt)) / DAY_MS);
   const stale = idleDays >= staleDays;
-  const out = (route) => ({ ...rec, mine, idleDays, ageDays, stale, route, reasons });
-
-  if (rec.isDraft) {
-    if (stale) {
-      reasons.push(`draft idle ${idleDays} days`);
-      return out('nudge-draft');
-    }
-    reasons.push('draft');
-    return out('skip');
-  }
-  const infraRepo = isInfraRepo(rec.repo);
-  if (isReleasePr(rec)) {
-    reasons.push('release PR: never auto-merged');
-    return out('escalate-human');
-  }
-  if (rec.conflicting) {
-    reasons.push('merge conflict');
-    return out(mine ? 'update' : 'ping-author');
-  }
-  if (rec.failingChecks.length) {
-    reasons.push(`failing checks: ${rec.failingChecks.join(', ')}`);
-    return out(mine ? 'update' : 'ping-author');
-  }
-  if (rec.reviewDecision === 'CHANGES_REQUESTED' || rec.changesRequestedBy.length
-      || rec.unresolvedDiscussions) {
-    reasons.push(rec.unresolvedDiscussions ? 'unresolved discussions'
-      : `changes requested by ${rec.changesRequestedBy.join(', ') || 'a reviewer'}`);
-    return out('update');
-  }
-  if (rec.behind) {
-    reasons.push('branch behind base');
-    return out('update-branch');
-  }
-  if (rec.reviewDecision === 'APPROVED') {
-    if (rec.staleApproval) {
-      reasons.push('approval predates latest commit');
-      return out('review');
-    }
-    if (rec.pendingChecks) {
-      reasons.push('approved but checks still running');
-      return out('skip');
-    }
-    if (!rec.mergeClean) {
-      reasons.push(`approved but merge state is ${rec.mergeState}, not CLEAN`
-        + ' (branch protection or code-owner review outstanding)');
-      return out('skip');
-    }
-    if (infraRepo) {
-      reasons.push('approved and clean; infra repo needs human confirmation to merge');
-      return out('escalate-human');
-    }
-    if (!rec.approvalFreshnessKnown) {
-      reasons.push('approval freshness unverifiable; needs human confirmation to merge');
-      return out('escalate-human');
-    }
-    reasons.push('approved, approval current, checks green, merge state CLEAN');
-    return out('merge');
-  }
-  reasons.push(rec.reviewDecision === 'NONE' ? 'no reviews' : `review decision ${rec.reviewDecision}`);
-  if (mine) reasons.push('own PR: assess only, another reviewer must approve');
-  return out('review');
+  const { route, reasons } = decide(rec, { mine, stale, idleDays });
+  return { ...rec, mine, idleDays, ageDays, stale, route, reasons };
 }
 
 // ------------------------------------------------------------------ main
@@ -334,7 +354,10 @@ async function main() {
   }
 
   const byRoute = {};
-  for (const r of records) (byRoute[r.route] ??= []).push(`${r.repo}#${r.number ?? ''}`);
+  for (const r of records) {
+    byRoute[r.route] ??= [];
+    byRoute[r.route].push(`${r.repo}#${r.number ?? ''}`);
+  }
   const stalest = records
     .filter((r) => r.stale && r.route !== 'error')
     .sort((a, b) => b.idleDays - a.idleDays)
@@ -354,12 +377,14 @@ const invokedDirectly = Boolean(process.argv[1])
   && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
 
 if (invokedDirectly) {
-  main().catch((err) => {
+  try {
+    await main();
+  } catch (err) {
     if (err instanceof TriageArgumentError || err instanceof CliCommandError) {
       console.error(err.message);
       process.exit(2);
     }
     console.error('Fatal error:', err);
     process.exit(1);
-  });
+  }
 }
