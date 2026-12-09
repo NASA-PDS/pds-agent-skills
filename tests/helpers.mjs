@@ -21,8 +21,8 @@ export const GITHUB_SEARCH_LISTING = github.searchListing;
 export const GITLAB_SEARCH_LISTING = gitlab.searchListing;
 
 /** Normalized GitHub record for a named fixture case. */
-export function githubRecord(name, repo = 'example-org/example-app', verifiedBaseMerges = new Set()) {
-  return normalizeGithub(repo, { ...github.base, ...github.cases[name] }, verifiedBaseMerges);
+export function githubRecord(name, repo = 'example-org/example-app', verifiedBaseMerges = new Set(), unresolvedThreads = 0) {
+  return normalizeGithub(repo, { ...github.base, ...github.cases[name] }, verifiedBaseMerges, unresolvedThreads);
 }
 
 /** Normalized GitLab record for the recorded merge request, with optional patches. */

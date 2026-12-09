@@ -14,11 +14,14 @@
 //                                      --verifier-head <commit the verdict covers> -- gh pr merge <n> --repo <r> --squash
 //   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verifier-verdict <v> --verifier-head <sha>]
 //                                      [--provider github --repo owner/name --number 12 --kind <kind> --sha <commit>]
+//                                      [--activity-at <ISO time>]   (required with --kind stale-nudge)
 //                                      -- <gh|glab|git command>
 //
 // `perform` is the only way the swarm writes. It runs the command only when its write class is listed in
 // $PR_SWARM_WRITES (comma separated: comment, update-branch, push, review, approval, merge). With the variable
-// unset, every write is a dry run. A comment (--kind and --sha) is posted at most once per kind and commit.
+// unset, every write is a dry run. A comment (--kind and --sha) is posted at most once per kind and commit; a stale
+// nudge is posted again only after new activity on the PR (--activity-at). A target repository may carry a host
+// prefix only for github.com or the host in $PR_SWARM_GITLAB_HOST.
 // A merge is checked by the merge guard first.
 //
 // The ledger lives under $PR_SWARM_STATE_DIR (default $HOME/.pr-swarm).
@@ -157,6 +160,7 @@ async function performWrite(options, tail, { env, now, runner, refresh }) {
   }
   const writeClass = options.class;
   const invocation = { command: tail[0], args: tail.slice(1) };
+  const gitlabHost = env.PR_SWARM_GITLAB_HOST; // the only host prefix a target repository may carry, besides github.com
   const enabled = enabledWrites(env);
   const gate = createWriteGate({ enabled, runner });
   let record = {};
@@ -172,15 +176,18 @@ async function performWrite(options, tail, { env, now, runner, refresh }) {
       throw new CliUsageError('A comment needs --kind and --sha so it is recorded in the ledger');
     }
     // A locator is optional here, but when it is given the command must act on the PR it names.
-    if (options.repo !== undefined || options.number !== undefined) assertTargetMatches(invocation, prLocator(options));
+    if (options.repo !== undefined || options.number !== undefined) assertTargetMatches(invocation, prLocator(options), { gitlabHost });
     return describeOutcome(await gate.perform(writeClass, invocation, record), writeClass, invocation);
   }
   need(options, 'sha');
+  // A stale nudge repeats only after new activity on the PR, so it is keyed on that activity time, not the commit.
+  if (options.kind === 'stale-nudge') need(options, 'activity-at');
   const locator = prLocator(options);
-  assertTargetMatches(invocation, locator);
+  assertTargetMatches(invocation, locator, { gitlabHost });
   const ledger = await Ledger.load({ dir: stateDir(env), ...locator });
   const outcome = await postComment({
     gate, ledger, writeClass, kind: options.kind, sha: options.sha, invocation, record, now: now(),
+    activityAt: options['activity-at'], completedAt: now,
   });
   return describeOutcome(outcome, writeClass, invocation);
 }

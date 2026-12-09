@@ -199,16 +199,16 @@ describe('#78 ledger command line: every write goes through the gate', () => {
 
   it('is a dry run when PR_SWARM_WRITES is not set: exit 12, nothing runs, nothing is recorded', async () => {
     const runner = recordingRunner();
-    const result = await perform(['--class', 'comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA, ...comment], { runner });
+    const result = await perform(['--class', 'comment', ...PR, '--kind', 'ping-author', '--sha', SHA, ...comment], { runner });
     assert.equal(result.code, EXIT.DRY_RUN);
     assert.match(result.out, /dry run: comment is not enabled/);
     assert.equal(runner.calls.length, 0);
-    assert.equal((await cli('should-post', ...PR, '--kind', 'stale-nudge', '--sha', SHA)).code, EXIT.OK);
+    assert.equal((await cli('should-post', ...PR, '--kind', 'ping-author', '--sha', SHA)).code, EXIT.OK);
   });
 
   it('runs a comment once when its class is enabled, records it, and skips the rerun', async () => {
     const runner = recordingRunner();
-    const args = ['--class', 'comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA, ...comment];
+    const args = ['--class', 'comment', ...PR, '--kind', 'ping-author', '--sha', SHA, ...comment];
     assert.equal((await perform(args, { writes: 'comment', runner })).code, EXIT.OK);
     assert.equal((await perform(args, { writes: 'comment', runner })).code, EXIT.NO);
     assert.equal(runner.calls.length, 1);
@@ -216,6 +216,39 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     const shown = JSON.parse((await cli('show', ...PR)).stdout);
     assert.equal(shown.comments.length, 1);
     assert.equal(shown.comments[0].url, 'https://example.com/comment/1');
+  });
+
+  it('a stale nudge needs --activity-at, posts once, and repeats only after new activity', async () => {
+    const runner = recordingRunner();
+    const nudge = (activityAt) => ['--class', 'comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA, '--activity-at', activityAt, ...comment];
+    const noActivity = ['--class', 'comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA, ...comment];
+    await assert.rejects(perform(noActivity, { writes: 'comment', runner }), CliUsageError);
+    assert.equal((await perform(nudge('2026-11-01T00:00:00Z'), { writes: 'comment', runner })).code, EXIT.OK);
+    assert.equal((await perform(nudge('2026-11-01T00:00:00Z'), { writes: 'comment', runner })).code, EXIT.NO);
+    const later = new Date(NOW + 60 * 60 * 1000).toISOString();
+    assert.equal((await perform(nudge(later), { writes: 'comment', runner })).code, EXIT.OK, 'same head commit, new activity');
+    assert.equal(runner.calls.length, 2);
+  });
+
+  it('a review is one write per head commit: recorded in the ledger, and a rerun does not resubmit it', async () => {
+    const runner = recordingRunner('https://example.com/review/1');
+    const reviewApi = ['--', 'gh', 'api', '--method', 'POST', 'repos/example-org/example-app/pulls/12/reviews', '--input', '/tmp/review.json'];
+    const args = ['--class', 'review', ...PR, '--kind', 'review', '--sha', SHA, ...reviewApi];
+    assert.equal((await perform(args, { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal((await perform(args, { writes: 'review', runner })).code, EXIT.NO);
+    assert.equal(runner.calls.length, 1);
+    const shown = JSON.parse((await cli('show', ...PR)).stdout);
+    assert.deepEqual(shown.comments.map((c) => c.kind), ['review']);
+    const newHead = ['--class', 'review', ...PR, '--kind', 'review', '--sha', NEW_SHA, ...reviewApi];
+    assert.equal((await perform(newHead, { writes: 'review', runner })).code, EXIT.OK, 'a new head commit is a new review');
+  });
+
+  it('rejects a command aimed at a repository that only ends with the locator repository', async () => {
+    const runner = recordingRunner();
+    const args = ['--class', 'comment', ...PR, '--kind', 'ping-author', '--sha', SHA,
+      '--', 'gh', 'pr', 'comment', '12', '--repo', 'evil/example-org/example-app', '--body-file', '/tmp/body.md'];
+    await assert.rejects(perform(args, { writes: 'comment', runner }), WriteShapeError);
+    assert.equal(runner.calls.length, 0);
   });
 
   it('does not let one enabled class run another', async () => {

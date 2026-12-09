@@ -44,6 +44,33 @@ function standardsItems() {
   return items;
 }
 
+describe('#78 every recorded write names its kind and commit', () => {
+  // A review or approval that is not passed --kind and --sha is not recorded in the ledger, so a rerun on the same
+  // head would submit it again.
+  for (const [name, writeClass] of [['pr-review', 'review'], ['pr-review', 'approval'], ['pr-triage', 'comment']]) {
+    it(`${name}: every \`perform --class ${writeClass}\` example carries --kind and --sha`, () => {
+      const text = agentText(name);
+      const examples = [...text.matchAll(new RegExp(`perform --class ${writeClass}\\b[^\\n]*`, 'g'))].map((m) => m[0]);
+      for (const example of examples) {
+        assert.match(example, /perform --class \w+ --kind [\w-]+ --sha /, `missing --kind and --sha: ${example.slice(0, 90)}`);
+      }
+      assert.ok(examples.length > 0 || writeClass !== 'review', `${name} has a ${writeClass} example`);
+    });
+  }
+
+  it('pr-review submits a request-changes review as one write, not one command per comment', () => {
+    const text = agentText('pr-review');
+    assert.match(text, /submit every finding as one review/);
+    assert.doesNotMatch(text, /gh pr review "\$PR_NUMBER" --repo "\$REPO" --request-changes/);
+  });
+
+  it('pr-triage passes --activity-at with a stale nudge', () => {
+    const nudge = agentText('pr-triage').split('\n').find((l) => l.includes('--kind stale-nudge'));
+    assert.ok(nudge, 'pr-triage has a stale-nudge example');
+    assert.match(nudge, /--activity-at/);
+  });
+});
+
 describe('#75 agent definitions', () => {
   it('has the five swarm agents and each is registered', () => {
     assert.deepEqual([...agentNames].sort(), ['pr-review', 'pr-team-manager', 'pr-triage', 'pr-update', 'pr-verifier']);

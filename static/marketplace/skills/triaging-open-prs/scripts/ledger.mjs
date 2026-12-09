@@ -120,6 +120,18 @@ export class Ledger {
     return !this.data.comments.some((c) => c.kind === kind && c.sha === sha);
   }
 
+  /**
+   * Whether a comment may be posted. A stale nudge is keyed on the PR's last activity, so it can repeat after a
+   * comment or review that does not change the head commit; every other kind is keyed on its kind and commit.
+   */
+  canPost(kind, sha, activityAt) {
+    if (kind !== 'stale-nudge') return this.shouldPost(kind, sha);
+    if (activityAt === undefined || Number.isNaN(Date.parse(activityAt))) {
+      throw new LedgerError('A stale-nudge needs the PR last activity time as an ISO time');
+    }
+    return this.shouldNudge(activityAt);
+  }
+
   /** A stale nudge is posted again only after new activity, so none since the last nudge. */
   shouldNudge(lastActivityAt) {
     const nudges = this.data.comments.filter((c) => c.kind === 'stale-nudge');
@@ -265,7 +277,18 @@ function assertReviewAction(writeClass, argv) {
   }
 }
 
-const normalizeRepo = (repo) => String(repo).toLowerCase().replace(/^https?:\/\//, '').replace(/\.git$/, '');
+const PUBLIC_HOSTS = ['github.com'];
+
+/**
+ * A repository as `owner/name`: lower case, without a scheme or `.git`, and without a host prefix. Only
+ * github.com and the configured GitLab host are recognized as hosts; any other prefix stays part of the
+ * path, so it can never be mistaken for the ledger's repository.
+ */
+function normalizeRepo(repo, gitlabHost) {
+  const value = String(repo).toLowerCase().replace(/^https?:\/\//, '').replace(/\.git$/, '');
+  const host = [...PUBLIC_HOSTS, gitlabHost?.toLowerCase()].find((h) => h && value.startsWith(`${h}/`));
+  return host ? value.slice(host.length + 1) : value;
+}
 
 /** The PR a gh or glab command acts on, or null when the command does not name one. */
 function commandTarget(argv) {
@@ -286,12 +309,12 @@ function commandTarget(argv) {
  * locator and the command can disagree, so the post lands on one PR and the record on another.
  * @param {{command: string, args: string[]}} invocation
  * @param {{repo: string, number: number}} locator
+ * @param {{gitlabHost?: string}} [options] the configured GitLab host, the only host prefix accepted besides github.com
  */
-export function assertTargetMatches(invocation, locator) {
+export function assertTargetMatches(invocation, locator, { gitlabHost } = {}) {
   const target = commandTarget([invocation.command, ...(invocation.args ?? [])]);
   if (!target) throw new WriteShapeError('The command must name the pull request it acts on, with its repository and number');
-  const sameRepo = normalizeRepo(target.repo) === normalizeRepo(locator.repo)
-    || normalizeRepo(target.repo).endsWith(`/${normalizeRepo(locator.repo)}`);
+  const sameRepo = normalizeRepo(target.repo, gitlabHost) === normalizeRepo(locator.repo, gitlabHost);
   if (!sameRepo || target.number !== Number(locator.number)) {
     throw new WriteShapeError(`The command acts on ${target.repo}#${target.number}, not ${locator.repo}#${locator.number}`);
   }
@@ -325,18 +348,24 @@ export function createWriteGate({ enabled = [], runner }) {
 }
 
 /**
- * Post a comment at most once per kind and commit, and record it in the ledger.
- * In a dry run nothing is posted and nothing is recorded.
+ * Post a comment at most once per kind and commit (a stale nudge: once per stretch of activity), and record it
+ * in the ledger. In a dry run nothing is posted and nothing is recorded.
+ * @param {string} [activityAt] the PR's last activity time; required for a stale-nudge
+ * @param {() => number} [completedAt] the clock, read after the post. The recorded time is then never earlier than
+ *   the comment itself, so the swarm's own nudge is not counted as new activity that earns another nudge.
  */
-export async function postComment({ gate, ledger, kind, sha, invocation, record, now, writeClass = 'comment' }) {
+export async function postComment({
+  gate, ledger, kind, sha, invocation, record, now, writeClass = 'comment', activityAt, completedAt,
+}) {
   // The check, the post, and the record happen under one lock, and the ledger is re-read inside it, so two
   // runs on the same PR cannot both see "not posted yet" and both post.
   return ledger.withLock(async () => {
     await ledger.reload();
-    if (!ledger.shouldPost(kind, sha)) return { executed: false, skipped: 'already-posted' };
+    if (!ledger.canPost(kind, sha, activityAt)) return { executed: false, skipped: 'already-posted' };
     const outcome = await gate.perform(writeClass, invocation, record);
     if (outcome.executed) {
-      ledger.recordComment({ kind, sha, url: String(outcome.result ?? '').trim(), postedAt: new Date(now).toISOString() });
+      const postedAt = new Date(completedAt ? completedAt() : now).toISOString();
+      ledger.recordComment({ kind, sha, url: String(outcome.result ?? '').trim(), postedAt });
       await ledger.save();
     }
     return outcome;

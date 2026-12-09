@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import {
-  classify, parseArgs, excludeBotsGithub, excludeBotsGitlab, isInfraRepo, isReleasePr,
+  classify, parseArgs, excludeBotsGithub, excludeBotsGitlab, isInfraRepo, isReleasePr, countUnresolvedThreads,
   assertSearchComplete, SearchLimitError, TriageArgumentError,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
@@ -181,6 +181,26 @@ describe('#74 failing checks, conflicts, requested changes, behind base', () => 
 
   it('routes a branch behind its base to update-branch', () => {
     assert.equal(route('behindBase').route, 'update-branch');
+  });
+});
+
+describe('#74 unresolved review threads', () => {
+  it('counts only the threads that are not resolved', () => {
+    assert.equal(countUnresolvedThreads([{ isResolved: true }, { isResolved: false }, { isResolved: false }]), 2);
+    assert.equal(countUnresolvedThreads([]), 0);
+    assert.equal(countUnresolvedThreads(), 0);
+  });
+
+  it('marks a GitHub PR with unresolved threads, and leaves a PR with none unmarked', () => {
+    assert.equal(githubRecord('approvedClean', undefined, undefined, 2).unresolvedDiscussions, true);
+    assert.equal(githubRecord('approvedClean').unresolvedDiscussions, false);
+  });
+
+  it('sends an approved, clean PR with unresolved threads to update instead of merge', () => {
+    assert.equal(route('approvedClean').route, 'merge');
+    const rec = classify(githubRecord('approvedClean', undefined, undefined, 3), OPTIONS);
+    assert.equal(rec.route, 'update');
+    assert.match(rec.reasons.join(' '), /unresolved discussions/);
   });
 });
 

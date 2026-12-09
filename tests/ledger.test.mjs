@@ -125,12 +125,44 @@ describe('#78 a comment is never posted twice', () => {
     assert.equal(ledger.shouldNudge('2026-12-05T00:00:00Z'), true);
   });
 
+  it('posts a stale nudge again only after activity newer than the last nudge, and the nudge itself is not activity', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['comment'], runner });
+    const nudge = async (activityAt, completedAt) => {
+      const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+      return postComment({
+        gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(),
+        now: NOW, activityAt, completedAt: () => completedAt,
+      });
+    };
+    const first = await nudge('2026-11-01T00:00:00Z', NOW);
+    // The head commit is unchanged. The nudge's own comment moves the PR's updatedAt to just before the post finished.
+    const rerun = await nudge(new Date(NOW - 1000).toISOString(), NOW + 60000);
+    const afterComment = await nudge(new Date(NOW + 3600000).toISOString(), NOW + 3700000);
+    assert.equal(first.executed, true);
+    assert.equal(rerun.skipped, 'already-posted');
+    assert.equal(afterComment.executed, true, 'new activity on the same head commit earns another nudge');
+    assert.equal(runner.calls.length, 2);
+    const saved = JSON.parse(await readFile(ledgerPath(dir, 'github', REPO, 12), 'utf8'));
+    assert.deepEqual(saved.comments.map((c) => c.postedAt), [new Date(NOW).toISOString(), new Date(NOW + 3700000).toISOString()]);
+  });
+
+  it('refuses a stale nudge with no activity time, and posts nothing', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['comment'], runner });
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    const args = { gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW };
+    await assert.rejects(postComment(args), LedgerError);
+    await assert.rejects(postComment({ ...args, activityAt: 'not a time' }), LedgerError);
+    assert.equal(runner.calls.length, 0);
+  });
+
   it('posts once and skips the identical rerun', async () => {
     const runner = mockRunner();
     const gate = createWriteGate({ enabled: ['comment'], runner });
     const post = async () => {
       const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
-      return postComment({ gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+      return postComment({ gate, ledger, kind: 'ping-author', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
     };
     const first = await post();
     const second = await post();
@@ -148,7 +180,7 @@ describe('#78 a comment is never posted twice', () => {
     const gate = createWriteGate({ enabled: ['comment'], runner });
     const post = async () => {
       const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
-      return postComment({ gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+      return postComment({ gate, ledger, kind: 'ping-author', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
     };
     const outcomes = await Promise.all([post(), post(), post(), post()]);
     assert.equal(runner.calls.length, 1);
@@ -167,7 +199,7 @@ describe('#78 a comment is never posted twice', () => {
     await utimes(lock, longAgo, longAgo);
     const runner = mockRunner();
     const gate = createWriteGate({ enabled: ['comment'], runner });
-    const outcome = await postComment({ gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+    const outcome = await postComment({ gate, ledger, kind: 'ping-author', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
     assert.equal(outcome.executed, true);
     await assert.rejects(readFile(lock), { code: 'ENOENT' });
   });
@@ -176,7 +208,7 @@ describe('#78 a comment is never posted twice', () => {
     const runner = mockRunner();
     const dry = createWriteGate({ enabled: [], runner });
     const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
-    const outcome = await postComment({ gate: dry, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+    const outcome = await postComment({ gate: dry, ledger, kind: 'ping-author', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
     assert.equal(outcome.dryRun, true);
     assert.equal(ledger.data.comments.length, 0);
     assert.equal(runner.calls.length, 0);
@@ -388,7 +420,7 @@ describe('#78 each write class runs only its own commands', () => {
 
   it('requires a command to act on the PR the locator names', () => {
     const locator = { repo: REPO, number: 12 };
-    const target = (command, ...args) => assertTargetMatches({ command, args }, locator);
+    const target = (command, ...args) => assertTargetMatches({ command, args }, locator, { gitlabHost: 'git.example.com' });
     assert.doesNotThrow(() => target('gh', 'pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/b.md'));
     assert.doesNotThrow(() => target('gh', 'pr', 'review', '12', `--repo=${REPO}`, '--approve'));
     assert.doesNotThrow(() => target('glab', 'mr', 'note', '12', '-R', `git.example.com/${REPO}`, '-m', 'x'));
@@ -398,6 +430,19 @@ describe('#78 each write class runs only its own commands', () => {
     assert.throws(() => target('gh', 'api', `repos/${REPO}/pulls/99/reviews`), WriteShapeError, 'other API number');
     assert.throws(() => target('gh', 'pr', 'comment', '--repo', REPO), WriteShapeError, 'no number');
     assert.throws(() => target('gh', 'pr', 'comment', '12'), WriteShapeError, 'no repository');
+  });
+
+  it('requires the exact repository: a longer path that merely ends with it is another repository', () => {
+    const locator = { repo: REPO, number: 12 };
+    const target = (repo, gitlabHost) => assertTargetMatches(
+      { command: 'gh', args: ['pr', 'comment', '12', '--repo', repo] }, locator, { gitlabHost });
+    assert.throws(() => target(`evil/${REPO}`), WriteShapeError, 'an extra leading path segment');
+    assert.throws(() => target(`git.example.com/${REPO}`), WriteShapeError, 'a host that is not configured');
+    assert.throws(() => target(`git.other.com/${REPO}`, 'git.example.com'), WriteShapeError, 'a different host');
+    assert.throws(() => target(`git.example.com/evil/${REPO}`, 'git.example.com'), WriteShapeError, 'a configured host with an extra segment');
+    assert.doesNotThrow(() => target(`git.example.com/${REPO}`, 'git.example.com'));
+    assert.doesNotThrow(() => target(`https://github.com/${REPO}.git`));
+    assert.doesNotThrow(() => target(REPO.toUpperCase()));
   });
 
   it('catches a merge spelled as an API call, a glab command, or under another class', () => {

@@ -143,6 +143,8 @@ export function assertSearchComplete(listed, limit = SEARCH_LIMIT) {
 async function listGithub({ owner, repos }) {
   const base = ['search', 'prs', '--state', 'open', '--limit', String(SEARCH_LIMIT),
     '--json', 'number,repository,author,isDraft'];
+  // `gh search prs --owner` filters on repository owner (see `gh search prs --help`); use one scope or the other,
+  // because gh ORs `--owner` and `--repo` when both are given.
   const scope = repos.length ? repos.flatMap((r) => ['--repo', r]) : ['--owner', owner];
   const listed = await cli('gh', [...base, ...scope]);
   assertSearchComplete(listed);
@@ -171,6 +173,29 @@ async function verifiedBaseMergesFor(repo, pr) {
   return new Set(confirmed.filter(Boolean));
 }
 
+const THREADS_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name)'
+  + '{pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}';
+
+/** How many of these review threads are not resolved. */
+export function countUnresolvedThreads(threads = []) {
+  return threads.filter((t) => !t.isResolved).length;
+}
+
+/** Count the unresolved review threads of a GitHub PR, reading every page. */
+async function fetchUnresolvedThreads(repo, number) {
+  const [owner, name] = repo.split('/');
+  let unresolved = 0;
+  let after = null;
+  do {
+    const args = ['api', 'graphql', '-f', `query=${THREADS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+      '-F', `number=${number}`, ...(after ? ['-f', `after=${after}`] : [])];
+    const { pageInfo, nodes } = (await cli('gh', args)).data.repository.pullRequest.reviewThreads;
+    unresolved += countUnresolvedThreads(nodes);
+    after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+  } while (after);
+  return unresolved;
+}
+
 /** Load one GitHub PR and normalize it; used by triage and by `perform` to re-check a PR before a merge. */
 export async function loadGithub(repo, number) {
   const fields = 'number,title,author,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,'
@@ -182,7 +207,9 @@ export async function loadGithub(repo, number) {
     await sleep(2000); // GitHub computes mergeability lazily.
     pr = await view();
   }
-  return normalizeGithub(repo, pr, await verifiedBaseMergesFor(repo, pr));
+  const [baseMerges, unresolvedThreads] = await Promise.all(
+    [verifiedBaseMergesFor(repo, pr), fetchUnresolvedThreads(repo, number)]);
+  return normalizeGithub(repo, pr, baseMerges, unresolvedThreads);
 }
 
 // The only completed conclusions that count as green. GitHub itself treats NEUTRAL and SKIPPED as passing
@@ -220,8 +247,9 @@ export function latestApprovalTime(latestReviews) {
  * @param {object} pr the payload
  * @param {Set<string>} [verifiedBaseMerges] commit ids confirmed as merges of the base branch; any other
  *   commit made after the latest approval voids it (gh leaves commit.oid on reviews empty, so time is compared)
+ * @param {number} [unresolvedThreads] review threads not yet resolved; any of them keeps a PR from `merge`
  */
-export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set()) {
+export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unresolvedThreads = 0) {
   const { failing, pending } = summarizeChecks(pr.statusCheckRollup);
   const reviews = pr.latestReviews ?? [];
   const approvedAt = latestApprovalTime(reviews);
@@ -238,7 +266,7 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set()) {
     conflicting: pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY',
     behind: pr.mergeStateStatus === 'BEHIND',
     mergeClean: pr.mergeStateStatus === 'CLEAN', mergeState: pr.mergeStateStatus,
-    staleApproval, approvalFreshnessKnown: true, unresolvedDiscussions: false,
+    staleApproval, approvalFreshnessKnown: true, unresolvedDiscussions: unresolvedThreads > 0,
     hasLinkedIssue: (pr.closingIssuesReferences ?? []).length > 0,
   };
 }
