@@ -20,6 +20,15 @@ Security vulnerability workflow automation for NASA PDS (SonarCloud + Dependabot
 - **dependabot-alerts-exporting** - Export GitHub Dependabot vulnerability alerts to JSON
 - **dependabot-alerts-triaging** - Analyze Dependabot CVEs and suggest triage decisions
 
+### 3. pr-swarm
+Pull request swarm for the open PR queue on GitHub and the PDS GitLab: triage skill with merge gate and standards checklist, plus orchestrator, review, verifier, update, and manager agents (also includes terraform-conventions)
+
+```bash
+/plugin install pr-swarm --marketplace NASA-PDS/pds-agent-skills
+```
+
+Run the orchestrator as the main-thread agent with `claude --agent pr-triage`. It starts as a dry run.
+
 ## Directory Structure
 
 ```

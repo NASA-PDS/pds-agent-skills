@@ -1,0 +1,150 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
+import { CliUsageError, EXIT, parseArgv } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
+import { OPTIONS, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
+
+const CLI = path.join(SKILL_DIR, 'scripts', 'ledger-cli.mjs');
+const execFileAsync = promisify(execFile);
+const SHA = '1111111111111111111111111111111111111111';
+const NEW_SHA = '2222222222222222222222222222222222222222';
+const PR = ['--provider', 'github', '--repo', 'example-org/example-app', '--number', '12'];
+
+let dir;
+
+/** Give every test in the enclosing describe its own empty state directory. */
+function useStateDir() {
+  beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'pr-swarm-cli-')); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+}
+
+/** Run the real command line against this test's own state directory. */
+async function cli(...args) {
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath, [CLI, ...args], { env: { ...process.env, PR_SWARM_STATE_DIR: dir } },
+    );
+    return { code: 0, stdout: stdout.trim(), stderr: stderr.trim() };
+  } catch (err) {
+    if (typeof err.code !== 'number') throw err;
+    return { code: err.code, stdout: err.stdout.trim(), stderr: err.stderr.trim() };
+  }
+}
+
+async function recordFile(record) {
+  const file = path.join(dir, 'record.json');
+  await writeFile(file, JSON.stringify(record));
+  return file;
+}
+
+describe('#78 ledger command line: arguments', () => {
+  it('splits a command, options, and the tokens after a bare --', () => {
+    const parsed = parseArgv(['guard-merge', '--record-file', 'r.json', '--', 'gh', 'pr', 'merge', '1']);
+    assert.equal(parsed.command, 'guard-merge');
+    assert.equal(parsed.options['record-file'], 'r.json');
+    assert.deepEqual(parsed.tail, ['gh', 'pr', 'merge', '1']);
+  });
+
+  it('rejects an unknown command, a stray argument, and an option with no value', () => {
+    assert.throws(() => parseArgv(['frobnicate']), CliUsageError);
+    assert.throws(() => parseArgv(['show', 'stray']), CliUsageError);
+    assert.throws(() => parseArgv(['show', '--repo']), CliUsageError);
+  });
+});
+
+describe('#78 ledger command line: a comment is never posted twice', () => {
+  useStateDir();
+
+  it('says post, then skip after the comment is recorded, then post again for a new commit', async () => {
+    assert.equal((await cli('should-post', ...PR, '--kind', 'stale-nudge', '--sha', SHA)).code, EXIT.OK);
+    assert.equal((await cli('record-comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA)).code, EXIT.OK);
+    assert.equal((await cli('should-post', ...PR, '--kind', 'stale-nudge', '--sha', SHA)).code, EXIT.NO);
+    assert.equal((await cli('should-post', ...PR, '--kind', 'stale-nudge', '--sha', NEW_SHA)).code, EXIT.OK);
+  });
+
+  it('keeps one kind from blocking another', async () => {
+    await cli('record-comment', ...PR, '--kind', 'ping-author', '--sha', SHA);
+    assert.equal((await cli('should-post', ...PR, '--kind', 'review', '--sha', SHA)).code, EXIT.OK);
+  });
+
+  it('nudges again only after new activity following the last nudge', async () => {
+    assert.equal((await cli('should-nudge', ...PR, '--last-activity', '2026-12-01T00:00:00Z')).code, EXIT.OK);
+    await cli('record-comment', ...PR, '--kind', 'stale-nudge', '--sha', SHA, '--at', '2026-12-05T00:00:00Z');
+    assert.equal((await cli('should-nudge', ...PR, '--last-activity', '2026-12-01T00:00:00Z')).code, EXIT.NO);
+    assert.equal((await cli('should-nudge', ...PR, '--last-activity', '2026-12-07T00:00:00Z')).code, EXIT.OK);
+  });
+});
+
+describe('#78 ledger command line: runs and round trips', () => {
+  useStateDir();
+
+  it('records the last run and counts completed round trips', async () => {
+    await cli('record-run', ...PR, '--sha', SHA, '--route', 'review');
+    assert.equal((await cli('round-trip', ...PR)).stdout, '1');
+    assert.equal((await cli('round-trip', ...PR)).stdout, '2');
+    const shown = JSON.parse((await cli('show', ...PR)).stdout);
+    assert.equal(shown.lastSeenSha, SHA);
+    assert.equal(shown.lastRoute, 'review');
+    assert.equal(shown.roundTrips, 2);
+  });
+
+  it('shows an empty ledger for a PR it has not seen', async () => {
+    const shown = JSON.parse((await cli('show', ...PR)).stdout);
+    assert.deepEqual(shown.comments, []);
+    assert.equal(shown.roundTrips, 0);
+  });
+});
+
+describe('#78 ledger command line: merge guard', () => {
+  useStateDir();
+
+  const merge = ['--', 'gh', 'pr', 'merge', '12', '--repo', 'example-org/example-app', '--squash'];
+
+  it('allows a plain squash merge of a record routed to merge', async () => {
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.OK);
+  });
+
+  it('rejects --admin with exit 11 and says why', async () => {
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const result = await cli('guard-merge', '--record-file', file, ...merge, '--admin');
+    assert.equal(result.code, EXIT.REJECTED);
+    assert.match(result.stderr, /--admin/);
+  });
+
+  it('rejects a PR whose route is not merge, even when it looks approved', async () => {
+    const file = await recordFile(classify(githubRecord('approvedBlocked'), OPTIONS));
+    assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.REJECTED);
+  });
+
+  it('rejects a GitLab merge request', async () => {
+    const file = await recordFile(classify(gitlabRecord(), OPTIONS));
+    assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.REJECTED);
+  });
+
+  it('rejects a command that is not gh pr merge', async () => {
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const result = await cli('guard-merge', '--record-file', file, '--', 'git', 'push', '--force');
+    assert.equal(result.code, EXIT.REJECTED);
+  });
+});
+
+describe('#78 ledger command line: bad input', () => {
+  useStateDir();
+
+  it('exits 2 for a missing option, an unknown command, and a path that could escape the state directory', async () => {
+    assert.equal((await cli('should-post', '--provider', 'github', '--number', '12', '--kind', 'review', '--sha', SHA)).code, EXIT.USAGE);
+    assert.equal((await cli('frobnicate')).code, EXIT.USAGE);
+    const escape = await cli('show', '--provider', 'github', '--repo', '../../etc/passwd', '--number', '12');
+    assert.equal(escape.code, EXIT.USAGE);
+  });
+
+  it('exits 2 for an unknown comment kind', async () => {
+    assert.equal((await cli('should-post', ...PR, '--kind', 'made-up', '--sha', SHA)).code, EXIT.USAGE);
+  });
+});

@@ -1,0 +1,167 @@
+// Per-PR ledger and write gating for the PR swarm.
+//
+// - Ledger: a JSON file per PR under $PR_SWARM_STATE_DIR (default $HOME/.pr-swarm) that records
+//   the last commit seen, comments posted, and review/update round trips, so a rerun never
+//   repeats a comment.
+// - Write gate: every write (comment, update-branch, push, review, approval, merge) goes through
+//   one function. A write class that is not enabled is a dry run: the runner is never called.
+// - Merge guard: rejects --admin and any PR that is not a GitHub, non-release, non-infra PR
+//   routed to `merge`.
+
+import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { isInfraRepo, isReleasePr } from './triage-prs.mjs';
+
+export class LedgerError extends Error {}
+export class MergeGuardError extends Error {}
+export class UnknownWriteClassError extends Error {}
+
+export const WRITE_CLASSES = ['comment', 'update-branch', 'push', 'review', 'approval', 'merge'];
+export const COMMENT_KINDS = ['stale-nudge', 'ping-author', 'review', 'approval', 'update-summary'];
+
+const REPO_RE = /^[\w.-]+(\/[\w.-]+)+$/;
+const PROVIDERS = ['github', 'gitlab'];
+
+export function stateDir(env = process.env) {
+  return env.PR_SWARM_STATE_DIR ?? path.join(env.HOME ?? homedir(), '.pr-swarm');
+}
+
+export function ledgerPath(dir, provider, repo, number) {
+  if (!PROVIDERS.includes(provider)) throw new LedgerError(`Unknown provider: ${provider}`);
+  if (!REPO_RE.test(repo) || repo.split('/').some((seg) => seg === '.' || seg === '..')) {
+    throw new LedgerError(`Invalid repository path: ${repo}`);
+  }
+  if (!Number.isInteger(number) || number <= 0) throw new LedgerError(`Invalid PR number: ${number}`);
+  return path.join(dir, provider, repo.replaceAll('/', '__'), `${number}.json`);
+}
+
+export class Ledger {
+  constructor(file, data) {
+    this.file = file;
+    this.data = data;
+  }
+
+  /** Load the ledger for a PR, or start an empty one when none exists. */
+  static async load({ dir = stateDir(), provider, repo, number }) {
+    const file = ledgerPath(dir, provider, repo, number);
+    let text;
+    try {
+      text = await readFile(file, 'utf8');
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      return new Ledger(file, {
+        pr: `${repo}#${number}`, lastSeenSha: null, lastRoute: null, lastRunAt: null,
+        roundTrips: 0, comments: [],
+      });
+    }
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      throw new LedgerError(`Ledger is not valid JSON: ${file}`);
+    }
+    if (!Array.isArray(data.comments) || data.comments.some((c) => !COMMENT_KINDS.includes(c.kind))) {
+      throw new LedgerError(`Ledger has an unknown or malformed comment entry: ${file}`);
+    }
+    return new Ledger(file, data);
+  }
+
+  /** A comment of the same kind for the same commit is never posted twice. */
+  shouldPost(kind, sha) {
+    if (!COMMENT_KINDS.includes(kind)) throw new LedgerError(`Unknown comment kind: ${kind}`);
+    return !this.data.comments.some((c) => c.kind === kind && c.sha === sha);
+  }
+
+  /** A stale nudge is posted again only after new activity, so none since the last nudge. */
+  shouldNudge(lastActivityAt) {
+    const nudges = this.data.comments.filter((c) => c.kind === 'stale-nudge');
+    if (nudges.length === 0) return true;
+    const lastNudge = nudges.map((c) => Date.parse(c.postedAt)).sort((a, b) => a - b).pop();
+    return Date.parse(lastActivityAt) > lastNudge;
+  }
+
+  recordComment({ kind, sha, url, postedAt }) {
+    if (!COMMENT_KINDS.includes(kind)) throw new LedgerError(`Unknown comment kind: ${kind}`);
+    this.data.comments.push({ kind, postedAt, url: url ?? null, sha });
+  }
+
+  recordRun({ sha, route, now }) {
+    this.data.lastSeenSha = sha;
+    this.data.lastRoute = route;
+    this.data.lastRunAt = new Date(now).toISOString();
+  }
+
+  completeRoundTrip() {
+    this.data.roundTrips += 1;
+  }
+
+  get roundTrips() {
+    return this.data.roundTrips;
+  }
+
+  async save() {
+    await mkdir(path.dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(this.data, null, 2)}\n`);
+    await rename(tmp, this.file);
+  }
+}
+
+/**
+ * Throw unless this invocation is allowed to merge this record.
+ * @param {{command: string, args: string[]}} invocation
+ * @param {object} record a classified triage record (output of classify)
+ */
+export function guardMerge(invocation, record) {
+  const argv = [invocation.command, ...(invocation.args ?? [])];
+  if (argv.some((a) => /^--admin\b/.test(a))) throw new MergeGuardError('--admin is never allowed');
+  if (invocation.command !== 'gh' || argv[1] !== 'pr' || argv[2] !== 'merge') {
+    throw new MergeGuardError('Only `gh pr merge` may merge');
+  }
+  if (record.provider !== 'github') throw new MergeGuardError('GitLab merges always go to the user');
+  if (isReleasePr(record)) throw new MergeGuardError('Release PRs are never merged by the swarm');
+  if (isInfraRepo(record.repo)) throw new MergeGuardError('Infrastructure repositories are never merged by the swarm');
+  if (record.route !== 'merge') throw new MergeGuardError(`Route is ${record.route}, not merge`);
+}
+
+/**
+ * Build the single entry point for every write.
+ * @param {{enabled?: Iterable<string>, runner: (inv: object) => Promise<string>}} options
+ */
+export function createWriteGate({ enabled = [], runner }) {
+  const on = new Set(enabled);
+  for (const w of on) {
+    if (!WRITE_CLASSES.includes(w)) throw new UnknownWriteClassError(`Unknown write class: ${w}`);
+  }
+  return {
+    enabled: on,
+    async perform(writeClass, invocation, record) {
+      if (!WRITE_CLASSES.includes(writeClass)) {
+        throw new UnknownWriteClassError(`Unknown write class: ${writeClass}`);
+      }
+      if ([invocation.command, ...(invocation.args ?? [])].some((a) => /^--admin\b/.test(a))) {
+        throw new MergeGuardError('--admin is never allowed');
+      }
+      if (!on.has(writeClass)) return { executed: false, dryRun: true, invocation };
+      if (writeClass === 'merge') guardMerge(invocation, record);
+      const result = await runner(invocation);
+      return { executed: true, dryRun: false, result };
+    },
+  };
+}
+
+/**
+ * Post a comment at most once per kind and commit, and record it in the ledger.
+ * In a dry run nothing is posted and nothing is recorded.
+ */
+export async function postComment({ gate, ledger, kind, sha, invocation, record, now }) {
+  if (!ledger.shouldPost(kind, sha)) return { executed: false, skipped: 'already-posted' };
+  const outcome = await gate.perform('comment', invocation, record);
+  if (outcome.executed) {
+    ledger.recordComment({ kind, sha, url: String(outcome.result ?? '').trim(), postedAt: new Date(now).toISOString() });
+    await ledger.save();
+  }
+  return outcome;
+}

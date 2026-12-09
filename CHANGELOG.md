@@ -36,6 +36,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **triaging-open-prs** skill and the **pr-triage**, **pr-review**, **pr-verifier**, **pr-update** and **pr-team-manager** agents form a PR swarm for the open pull request queue on GitHub and the PDS GitLab
+  - `scripts/triage-prs.mjs` is read-only: it excludes bot PRs and routes each PR to merge, review, update, update-branch, ping-author, nudge-draft, or escalate-human, and reports idle time and the stalest PRs (`--stale-days`, default 14)
+  - The merge gate requires a current approval, green checks, merge state `CLEAN`, a passing verifier verdict, and a non-release, non-infrastructure GitHub PR; it never bypasses branch protection, and GitLab merges always go to the user
+  - `pr-verifier` checks the PR against its linked issue, test evidence in the description or comments, and `standards.md`, a draft checklist of PR, commit, documentation, security, and Terraform standards that is expected to move to the PDS development guidelines repository
+  - `pr-review` uses the code-review skill on the changes since the last review; minor fixes go to `pr-update`, with at most 2 review and update round trips before escalation
+  - Draft nudges post one comment per idle period asking the author whether the PR should be revisited or closed; a per-PR ledger prevents duplicate comments
+  - Everything runs as a dry run until the user enables each class of write
+  - Nudge and ping-author comments end with a line stating that an agent posted them on behalf of the user
+  - A test suite in `tests/` (`npm test`, Node built-in runner, no dependencies) checks the acceptance criteria of the swarm issues, and the `Tests` workflow runs it on every pull request; each test group names its issue (#74 classifier and merge gate, #75 agent and standards lint, #76 bundle generation, #78 ledger and write gating, #79 nudge window)
+  - `scripts/ledger.mjs` implements the per-PR ledger, the dry-run write gate, and the merge guard that rejects `--admin`; `scripts/ledger-cli.mjs` exposes them as commands (`should-post`, `should-nudge`, `record-comment`, `record-run`, `round-trip`, `show`, `guard-merge`) that the orchestrator calls, with exit code 10 for "do not post" and 11 for a rejected merge; `scripts/nudge-window.mjs` with `--report-file` and `--report-window-days` skips a draft nudge for a PR the stale-PR report flagged recently
+  - `generate-marketplace.js` accepts optional `registryPath` and `marketplacePath` so tests run it on temporary copies
+  - The swarm installs as one plugin, `pr-swarm`, that bundles both skills and all five agents; the registry has a new `bundles` array and a `bundled_in` field, and `generate-marketplace.js` emits `.md` agent paths, which `claude plugin validate` requires
 - **collecting-theme-status**, **analyzing-theme-schedule** and **drafting-theme-status-comments** help status Release Themes on a build's GitHub Project
   - The collector reads open Theme issues, their Start/Target date organization issue fields, the recursive sub-issue tree, linked pull requests, and prior `📆` status comments; read-only
   - The analysis gives a first-pass verdict per theme with pull request insight and links, and suggests a new Target date on a sprint boundary

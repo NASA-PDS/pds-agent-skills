@@ -1,0 +1,224 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
+import {
+  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WRITE_CLASSES,
+  createWriteGate, guardMerge, ledgerPath, postComment, stateDir,
+} from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
+import { NOW, OPTIONS, githubRecord, gitlabRecord } from './helpers.mjs';
+
+const SHA = '1111111111111111111111111111111111111111';
+const NEW_SHA = '2222222222222222222222222222222222222222';
+const REPO = 'example-org/example-app';
+
+const mergeRecord = () => classify(githubRecord('approvedClean'), OPTIONS);
+const mergeCommand = { command: 'gh', args: ['pr', 'merge', '12', '--repo', REPO, '--squash'] };
+const commentCommand = { command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/body.md'] };
+
+function mockRunner(output = 'https://github.com/example-org/example-app/pull/12#issuecomment-1') {
+  const calls = [];
+  const runner = async (invocation) => {
+    calls.push(invocation);
+    return output;
+  };
+  runner.calls = calls;
+  return runner;
+}
+
+let dir;
+
+/** Give every test in the enclosing describe its own empty state directory. */
+function useStateDir() {
+  beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'pr-swarm-ledger-')); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+}
+
+describe('#78 ledger file', () => {
+  useStateDir();
+
+  it('uses PR_SWARM_STATE_DIR, falling back to a directory under HOME', () => {
+    assert.equal(stateDir({ PR_SWARM_STATE_DIR: '/state', HOME: '/home/u' }), '/state');
+    assert.equal(stateDir({ HOME: '/home/u' }), path.join('/home/u', '.pr-swarm'));
+  });
+
+  it('stores one file per PR at <provider>/<owner>__<repo>/<number>.json', () => {
+    assert.equal(ledgerPath('/s', 'github', REPO, 12), path.join('/s', 'github', 'example-org__example-app', '12.json'));
+  });
+
+  it('rejects a provider, repository, or number that could escape the state directory', () => {
+    assert.throws(() => ledgerPath('/s', 'svn', REPO, 1), LedgerError);
+    assert.throws(() => ledgerPath('/s', 'github', '../etc/passwd', 1), LedgerError);
+    assert.throws(() => ledgerPath('/s', 'github', REPO, 0), LedgerError);
+  });
+
+  it('starts empty, saves, and loads back what was saved', async () => {
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    assert.equal(ledger.roundTrips, 0);
+    ledger.recordRun({ sha: SHA, route: 'review', now: NOW });
+    ledger.recordComment({ kind: 'review', sha: SHA, url: 'https://example.com/c/1', postedAt: new Date(NOW).toISOString() });
+    ledger.completeRoundTrip();
+    await ledger.save();
+
+    const again = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    assert.equal(again.data.lastSeenSha, SHA);
+    assert.equal(again.data.lastRoute, 'review');
+    assert.equal(again.roundTrips, 1);
+    assert.equal(again.data.comments.length, 1);
+  });
+
+  it('refuses a ledger that is not valid JSON or has an unknown comment kind', async () => {
+    const file = ledgerPath(dir, 'github', REPO, 12);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, '{not json');
+    await assert.rejects(Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 }), LedgerError);
+    await writeFile(file, JSON.stringify({ comments: [{ kind: 'shout', sha: SHA }] }));
+    await assert.rejects(Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 }), LedgerError);
+  });
+});
+
+describe('#78 a comment is never posted twice', () => {
+  useStateDir();
+
+  it('allows a kind once per commit and again for a new commit', async () => {
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    assert.equal(ledger.shouldPost('ping-author', SHA), true);
+    ledger.recordComment({ kind: 'ping-author', sha: SHA, url: null, postedAt: new Date(NOW).toISOString() });
+    assert.equal(ledger.shouldPost('ping-author', SHA), false);
+    assert.equal(ledger.shouldPost('ping-author', NEW_SHA), true);
+    assert.equal(ledger.shouldPost('review', SHA), true);
+  });
+
+  it('nudges again only after new activity following the last nudge', async () => {
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    assert.equal(ledger.shouldNudge('2026-11-01T00:00:00Z'), true);
+    ledger.recordComment({ kind: 'stale-nudge', sha: SHA, url: null, postedAt: '2026-12-01T00:00:00Z' });
+    assert.equal(ledger.shouldNudge('2026-11-01T00:00:00Z'), false);
+    assert.equal(ledger.shouldNudge('2026-12-05T00:00:00Z'), true);
+  });
+
+  it('posts once and skips the identical rerun', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['comment'], runner });
+    const post = async () => {
+      const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+      return postComment({ gate, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+    };
+    const first = await post();
+    const second = await post();
+    assert.equal(first.executed, true);
+    assert.equal(second.executed, false);
+    assert.equal(second.skipped, 'already-posted');
+    assert.equal(runner.calls.length, 1);
+    const saved = JSON.parse(await readFile(ledgerPath(dir, 'github', REPO, 12), 'utf8'));
+    assert.equal(saved.comments.length, 1);
+    assert.match(saved.comments[0].url, /issuecomment-1/);
+  });
+
+  it('does not record anything in a dry run, so the real run can still post', async () => {
+    const runner = mockRunner();
+    const dry = createWriteGate({ enabled: [], runner });
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    const outcome = await postComment({ gate: dry, ledger, kind: 'stale-nudge', sha: SHA, invocation: commentCommand, record: mergeRecord(), now: NOW });
+    assert.equal(outcome.dryRun, true);
+    assert.equal(ledger.data.comments.length, 0);
+    assert.equal(runner.calls.length, 0);
+  });
+});
+
+describe('#78 dry run makes no writes', () => {
+  for (const writeClass of WRITE_CLASSES) {
+    it(`never calls the runner for ${writeClass} when it is not enabled`, async () => {
+      const runner = mockRunner();
+      const gate = createWriteGate({ enabled: [], runner });
+      const invocation = writeClass === 'merge' ? mergeCommand : commentCommand;
+      const outcome = await gate.perform(writeClass, invocation, mergeRecord());
+      assert.equal(outcome.dryRun, true);
+      assert.equal(outcome.executed, false);
+      assert.equal(runner.calls.length, 0);
+    });
+  }
+
+  it('enabling one write class does not enable the others', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['comment'], runner });
+    await gate.perform('comment', commentCommand, mergeRecord());
+    await gate.perform('merge', mergeCommand, mergeRecord());
+    await gate.perform('approval', commentCommand, mergeRecord());
+    assert.equal(runner.calls.length, 1);
+  });
+
+  it('rejects an unknown write class', async () => {
+    assert.throws(() => createWriteGate({ enabled: ['delete-branch'], runner: mockRunner() }), UnknownWriteClassError);
+    await assert.rejects(createWriteGate({ runner: mockRunner() }).perform('delete-branch', commentCommand, {}), UnknownWriteClassError);
+  });
+});
+
+describe('#78 merge guard', () => {
+  it('allows a plain squash merge of a record routed to merge', () => {
+    assert.doesNotThrow(() => guardMerge(mergeCommand, mergeRecord()));
+  });
+
+  it('rejects --admin in any position', () => {
+    for (const args of [[...mergeCommand.args, '--admin'], ['--admin', ...mergeCommand.args], [...mergeCommand.args, '--admin=true']]) {
+      assert.throws(() => guardMerge({ command: 'gh', args }, mergeRecord()), MergeGuardError);
+    }
+  });
+
+  it('rejects --admin through the gate even when the merge class is enabled', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: WRITE_CLASSES, runner });
+    await assert.rejects(gate.perform('merge', { command: 'gh', args: [...mergeCommand.args, '--admin'] }, mergeRecord()), MergeGuardError);
+    await assert.rejects(gate.perform('comment', { command: 'gh', args: [...commentCommand.args, '--admin'] }, mergeRecord()), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('rejects anything other than gh pr merge', () => {
+    assert.throws(() => guardMerge({ command: 'gh', args: ['api', '-X', 'PUT', 'repos/x/y/pulls/1/merge'] }, mergeRecord()), MergeGuardError);
+    assert.throws(() => guardMerge({ command: 'glab', args: ['mr', 'merge', '5'] }, mergeRecord()), MergeGuardError);
+  });
+
+  it('never lets a release PR reach a merge call', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['merge'], runner });
+    const release = classify(githubRecord('releaseByTitle'), OPTIONS);
+    await assert.rejects(gate.perform('merge', mergeCommand, release), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('never lets an infrastructure repository PR reach a merge call', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['merge'], runner });
+    const infra = classify(githubRecord('approvedClean', 'example-org/example-infra'), OPTIONS);
+    await assert.rejects(gate.perform('merge', mergeCommand, infra), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('never lets a GitLab merge request reach a merge call', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['merge'], runner });
+    const mr = classify(gitlabRecord(), OPTIONS);
+    await assert.rejects(gate.perform('merge', { command: 'glab', args: ['mr', 'merge', '5'] }, mr), MergeGuardError);
+    await assert.rejects(gate.perform('merge', mergeCommand, mr), MergeGuardError);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('never merges a PR whose route is not merge, even when it looks approved', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: ['merge'], runner });
+    for (const name of ['approvedBlocked', 'approvedUnknown', 'staleApproval', 'behindBase', 'failingChecks']) {
+      await assert.rejects(gate.perform('merge', mergeCommand, classify(githubRecord(name), OPTIONS)), MergeGuardError, name);
+    }
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('runs the merge command for a record that passes the guard', async () => {
+    const runner = mockRunner('merged');
+    const gate = createWriteGate({ enabled: ['merge'], runner });
+    const outcome = await gate.perform('merge', mergeCommand, mergeRecord());
+    assert.equal(outcome.executed, true);
+    assert.deepEqual(runner.calls, [mergeCommand]);
+  });
+});
