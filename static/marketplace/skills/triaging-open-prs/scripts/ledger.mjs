@@ -8,10 +8,10 @@
 // - Merge guard: rejects --admin and any PR that is not a GitHub, non-release, non-infra PR
 //   routed to `merge`.
 
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, open, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { acquireFileLock, releaseFileLock, withFileLock } from './file-lock.mjs';
 import { isInfraRepo, isReleasePr } from './triage-prs.mjs';
 
 export class LedgerError extends Error {}
@@ -46,66 +46,8 @@ export function ledgerPath(dir, provider, repo, number) {
   return path.join(dir, provider, encodeURIComponent(repo), `${number}.json`);
 }
 
-const LOCK_STALE_MS = 10 * 60 * 1000; // a crashed run's lock is taken over after this long
-const GUARD_STALE_MS = 30 * 1000; // the reclaim guard is held for milliseconds, so a much older one is a crashed run's
-const LOCK_WAIT_MS = 30 * 1000;
-const LOCK_POLL_MS = 50;
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Create a file exclusively, writing the owner's token into it. False when the file already exists. */
-async function createExclusive(file, token) {
-  let handle;
-  try {
-    handle = await open(file, 'wx');
-  } catch (err) {
-    if (err.code === 'EEXIST') return false;
-    throw err;
-  }
-  try {
-    await handle.writeFile(token);
-  } finally {
-    await handle.close();
-  }
-  return true;
-}
-
-const statOrNull = (file) => stat(file).catch((err) => {
-  if (err.code === 'ENOENT') return null;
-  throw err;
-});
-
-/**
- * Take over a lock that went stale. Removing the stale lock and creating the new one are not one atomic step, so
- * a process that saw the lock go stale could remove a live lock that another process had created in the meantime.
- * A guard file, created exclusively, serializes reclaims: under it the lock is looked at again, and it is removed
- * only when it is still the very file that was seen stale (same modification time, still older than the limit).
- * The new lock is created before the guard is released, so no second reclaim can interleave.
- * @param {string} lockFile
- * @param {number} observedMtimeMs the modification time of the lock when it was seen stale
- * @param {string} token the caller's ownership token, written into the new lock
- * @param {() => number} [now]
- * @returns {Promise<boolean>} true when the caller now holds the lock
- */
-export async function reclaimStaleLock(lockFile, observedMtimeMs, token, now = Date.now) {
-  const guardFile = `${lockFile}.reclaim`;
-  if (!(await createExclusive(guardFile, token))) {
-    // Someone else is reclaiming. A guard that has outlived any reclaim belongs to a crashed run.
-    const guard = await statOrNull(guardFile);
-    if (guard && now() - guard.mtimeMs > GUARD_STALE_MS) await rm(guardFile, { force: true });
-    return false;
-  }
-  try {
-    const current = await statOrNull(lockFile);
-    if (current) {
-      const stillTheStaleLock = current.mtimeMs === observedMtimeMs && now() - current.mtimeMs > LOCK_STALE_MS;
-      if (!stillTheStaleLock) return false; // another run replaced it: it is live, leave it alone
-      await rm(lockFile, { force: true });
-    }
-    return await createExclusive(lockFile, token);
-  } finally {
-    await rm(guardFile, { force: true });
-  }
-}
+// The lock itself lives in file-lock.mjs, shared with the open questions.
+export { reclaimStaleLock } from './file-lock.mjs';
 
 /** Read a PR's ledger file, or an empty ledger when none exists. */
 async function readLedgerData(file, pr) {
@@ -148,43 +90,19 @@ export class Ledger {
     this.data = await readLedgerData(this.file, this.data.pr);
   }
 
-  /**
-   * Create the lock file exclusively, with an ownership token inside; wait while another run holds it, and take
-   * over a stale one through `reclaimStaleLock`.
-   */
+  /** Take this PR's lock (see file-lock.mjs): wait while another run holds it, and take over a stale one. */
   async acquireLock(deadline) {
-    const lockFile = `${this.file}.lock`;
-    const token = randomUUID();
-    await mkdir(path.dirname(this.file), { recursive: true });
-    for (;;) {
-      if (await createExclusive(lockFile, token)) return { lockFile, token };
-      const held = await statOrNull(lockFile);
-      if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS
-        && await reclaimStaleLock(lockFile, held.mtimeMs, token)) {
-        return { lockFile, token };
-      }
-      if (Date.now() > deadline) throw new LedgerError(`Timed out waiting for the ledger lock: ${lockFile}`);
-      await sleep(LOCK_POLL_MS);
-    }
+    return acquireFileLock(`${this.file}.lock`, deadline);
   }
 
-  /** Remove the lock only when it still carries this run's token, so a run never removes a lock it does not own. */
-  async releaseLock({ lockFile, token }) {
-    const owner = await readFile(lockFile, 'utf8').catch((err) => {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    });
-    if (owner === token) await rm(lockFile, { force: true });
+  /** Release a lock this run holds; a lock that carries another run's token is left alone. */
+  async releaseLock(lock) {
+    await releaseFileLock(lock);
   }
 
   /** Run fn while holding this PR's lock, so a check and the write it guards cannot interleave with another run. */
   async withLock(fn) {
-    const lock = await this.acquireLock(Date.now() + LOCK_WAIT_MS);
-    try {
-      return await fn();
-    } finally {
-      await this.releaseLock(lock);
-    }
+    return withFileLock(`${this.file}.lock`, fn);
   }
 
   /** A comment of the same kind for the same commit is never posted twice. */
@@ -256,14 +174,18 @@ function assertSingleId(id, where) {
 }
 
 /**
- * Check a verifier verdict record (see standards.md) and return the two values the merge gate needs.
- * A record names the head commit it covers (`headSha`), lists every finding under one standard ID, and may carry
- * `warnings` and `passed`. A `hold` verdict also says what the PR is waiting for (`waitingFor`).
+ * Check a verifier verdict record (see standards.md) and return the values the merge gate needs.
+ * A record names the PR it covers (`pr`, such as `owner/repo#12`) and the head commit (`headSha`), lists every
+ * finding under one standard ID, and may carry `warnings` and `passed`. A `hold` verdict also says what the PR is
+ * waiting for (`waitingFor`).
  * @param {object} record
- * @returns {{verdict: string, headSha: string}}
+ * @returns {{verdict: string, headSha: string, pr: string}}
  */
 export function validateVerdict(record) {
   if (record === null || typeof record !== 'object') throw new LedgerError('A verdict record must be an object');
+  if (typeof record.pr !== 'string' || !/^\S+#\d+$/.test(record.pr)) {
+    throw new LedgerError('A verdict record must name the PR it covers (pr), such as owner/repo#12');
+  }
   if (!VERDICTS.includes(record.verdict)) throw new LedgerError(`A verdict is one of ${VERDICTS.join(', ')}, not ${JSON.stringify(record.verdict)}`);
   if (typeof record.headSha !== 'string' || record.headSha === '') {
     throw new LedgerError('A verdict record must name the head commit it covers (headSha)');
@@ -288,7 +210,7 @@ export function validateVerdict(record) {
   if (record.verdict === 'hold' && !(typeof record.waitingFor === 'string' && record.waitingFor.trim() !== '')) {
     throw new LedgerError('A hold verdict says what the PR is waiting for (waitingFor)');
   }
-  return { verdict: record.verdict, headSha: record.headSha };
+  return { verdict: record.verdict, headSha: record.headSha, pr: record.pr };
 }
 
 /**
@@ -312,6 +234,11 @@ export function guardMerge(invocation, record) {
   // A pass from an earlier head says nothing about the commits since, so the verdict must name this head.
   if (!record.verifierHead || record.verifierHead !== record.head) {
     throw new MergeGuardError('The pr-verifier verdict covers a different commit than the current head');
+  }
+  // A verdict file also names its PR. Two PRs can share a head commit, so the head alone does not bind a verdict to one.
+  const thisPr = `${record.repo}#${record.number}`;
+  if (record.verifierPr !== undefined && record.verifierPr.toLowerCase() !== thisPr.toLowerCase()) {
+    throw new MergeGuardError(`The pr-verifier verdict is for ${record.verifierPr}, not ${thisPr}`);
   }
   // The command must target exactly the PR that was classified, in the squash form, with no other flags.
   const expected = ['gh', 'pr', 'merge', String(record.number), '--repo', record.repo, '--squash'];
@@ -390,11 +317,19 @@ export function resolveThreadId(invocation) {
   return arg === undefined ? null : arg.slice('id='.length);
 }
 
-/** `gh api graphql` is allowed only for the resolve-thread mutation above, with a thread id. */
+/**
+ * `gh api graphql` is allowed only as exactly `gh api graphql -f query=<the resolve mutation> -f id=<thread id>`
+ * (the two fields in either order). Any other argument, such as `-X DELETE`, `--method`, `--input`, `--hostname`,
+ * or another field, is rejected, so the call can do nothing but resolve one thread.
+ */
 function assertResolveThreadCall(argv) {
-  const queries = argv.filter((a) => a.startsWith('query='));
-  if (queries.length !== 1 || queries[0] !== `query=${RESOLVE_THREAD_QUERY}` || !argv.some((a) => /^id=\S+$/.test(a))) {
-    throw new WriteShapeError('gh api graphql may only run the resolve-thread mutation, with a thread id');
+  const [first, second, third, fourth] = argv.slice(3);
+  const isQuery = (a) => a === `query=${RESOLVE_THREAD_QUERY}`;
+  const isId = (a) => /^id=\S+$/.test(a ?? '');
+  const exact = argv.length === 7 && first === '-f' && third === '-f'
+    && ((isQuery(second) && isId(fourth)) || (isId(second) && isQuery(fourth)));
+  if (!exact) {
+    throw new WriteShapeError('gh api graphql may only be `-f query=<the resolve-thread mutation> -f id=<thread id>`, with no other argument');
   }
 }
 
@@ -412,8 +347,9 @@ function assertReviewApiCall(argv) {
     if (a.startsWith('--method=')) return [a.slice('--method='.length)];
     return a.startsWith('-X') ? [a.slice(2)] : [];
   });
-  if (methods.some((m) => String(m).toUpperCase() !== 'POST')) {
-    throw new WriteShapeError('gh api may only use POST for a pull request review');
+  // `gh api` reads (GET) unless told otherwise, so the POST must be explicit: a call with no method is a read.
+  if (methods.length === 0 || methods.some((m) => String(m).toUpperCase() !== 'POST')) {
+    throw new WriteShapeError('gh api may only POST to a pull request review, with an explicit --method POST');
   }
 }
 
@@ -430,6 +366,54 @@ function assertReviewAction(writeClass, argv) {
 }
 
 const PROTECTED_BRANCH_RE = /^(main|master|develop|trunk|release\/.+|rc\/.+|hotfix\/.+)$/i;
+const ALLOWED_PUSH_OPTIONS = new Set(['-u', '--set-upstream', '-q', '--quiet', '-v', '--verbose', '-n', '--dry-run']);
+
+/** The directory a `git -C <dir> push` runs in, or null when it runs in the current directory. */
+export function pushDirectory(invocation) {
+  return invocation.command === 'git' && invocation.args?.[0] === '-C' ? invocation.args[1] : null;
+}
+
+/**
+ * The host and `owner/name` path of a git remote URL, lower case, without `.git`: the scp form
+ * (`git@host:owner/name.git`) and the `https://` and `ssh://` forms, with or without credentials. Null when the
+ * text is not a remote URL.
+ */
+export function parseRemoteUrl(url) {
+  const text = String(url).trim();
+  let host;
+  let repoPath;
+  const scp = text.match(/^(?:[^@\s/]+@)?([^:/\s]+):(?!\/\/)(.+)$/);
+  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    [, host, repoPath] = scp;
+  } else {
+    try {
+      const parsed = new URL(text);
+      host = parsed.hostname;
+      repoPath = parsed.pathname;
+    } catch (err) {
+      if (!(err instanceof TypeError)) throw err;
+      return null;
+    }
+  }
+  const repo = repoPath.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/, '').toLowerCase();
+  return host && repo ? { host: host.toLowerCase(), repo } : null;
+}
+
+/**
+ * Throw unless the worktree's `origin` is the PR's own repository. A push to the PR's branch name is only the PR's
+ * branch when the worktree it runs in points at the PR's repository, so the remote is checked as well.
+ * @param {string} remoteUrl the URL of `origin` in the worktree the push runs in
+ * @param {{provider?: string, repo?: string}} record the PR's triage record
+ * @param {string} [gitlabHost] the configured GitLab host
+ */
+export function assertPushRemote(remoteUrl, record, gitlabHost) {
+  const remote = parseRemoteUrl(remoteUrl);
+  const expectedHost = record.provider === 'gitlab' ? gitlabHost?.toLowerCase() : 'github.com';
+  if (!remote || !expectedHost || remote.host !== expectedHost || remote.repo !== String(record.repo).toLowerCase()) {
+    const where = remote ? `${remote.host}/${remote.repo}` : 'an unreadable remote';
+    throw new WriteShapeError(`origin in the worktree is ${where}, not ${expectedHost ?? 'a known host'}/${String(record.repo).toLowerCase()}`);
+  }
+}
 
 /**
  * Throw unless a `git push` goes to the PR's own branch. The allowlist above only rejects forceful pushes, so
@@ -445,6 +429,12 @@ export function assertPushTarget(invocation, record) {
   const branch = record?.headRef;
   if (!branch) throw new WriteShapeError('A push needs the PR record (--record-file), so its target can be checked against the PR branch');
   if (PROTECTED_BRANCH_RE.test(branch)) throw new WriteShapeError(`A push never targets the protected branch ${branch}`);
+  // Only these options. Anything else can push more than the one branch (--follow-tags, --tags, --all), push to a
+  // different remote (--repo), or skip the hooks (--no-verify).
+  const unsupported = argv.slice(2).find((a) => a.startsWith('-') && !ALLOWED_PUSH_OPTIONS.has(a));
+  if (unsupported !== undefined) {
+    throw new WriteShapeError(`The push option ${unsupported} is not allowed; a push may use only ${[...ALLOWED_PUSH_OPTIONS].join(', ')}`);
+  }
   const [remote, refspec, ...extra] = argv.slice(2).filter((a) => !a.startsWith('-'));
   if (remote !== 'origin' || refspec === undefined || extra.length > 0) {
     throw new WriteShapeError('A push is `git push origin <PR branch>` or `git push origin HEAD:<PR branch>`');

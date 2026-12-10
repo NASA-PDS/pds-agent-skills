@@ -368,11 +368,13 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   const mergeCmd = ['--', 'gh', 'pr', 'merge', '12', '--repo', 'example-org/example-app', '--squash'];
   const perform = (args, {
     writes, runner = async () => 'ok', refresh = async (record) => record, threadOwner = async () => ({ repo: 'example-org/example-app', number: 12 }),
+    remoteUrl = async () => 'git@github.com:example-org/example-app.git',
   } = {}) => run(['perform', ...args], {
     env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
     runner,
     refresh,
     threadOwner,
+    remoteUrl,
     now: () => NOW,
   });
   const verdictFile = async (extra = {}) => {
@@ -447,6 +449,50 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
     assert.equal(calls.length, 1);
   });
 
+  it('refuses a push when origin in the worktree is not the PR repository, in a dry run too, and never runs it', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'pushed'; };
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const push = ['--class', 'push', '--record-file', file, ...PR, '--', 'git', '-C', '/work/other', 'push', 'origin', 'feature/retry-backoff'];
+    const looked = [];
+    const remoteOf = (url) => async (directory) => { looked.push(directory); return url; };
+    for (const url of ['git@github.com:example-org/other-app.git', 'https://github.com/evil/example-app', 'git@git.example.com:example-org/example-app.git']) {
+      await assert.rejects(perform(push, { writes: 'push', runner, remoteUrl: remoteOf(url) }), /origin in the worktree is/, url);
+      await assert.rejects(perform(push, { runner, remoteUrl: remoteOf(url) }), /origin in the worktree is/, `${url} in a dry run`);
+    }
+    assert.equal(calls.length, 0);
+    assert.ok(looked.every((directory) => directory === '/work/other'), 'the remote is read in the worktree the push runs in');
+    assert.equal((await perform(push, { writes: 'push', runner, remoteUrl: remoteOf('git@github.com:example-org/example-app.git') })).code, EXIT.OK);
+    assert.equal(calls.length, 1);
+  });
+
+  it('refuses a push option that can push more than the one branch', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'pushed'; };
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const withOption = (option) => ['--class', 'push', '--record-file', file, ...PR, '--', 'git', 'push', option, 'origin', 'feature/retry-backoff'];
+    for (const option of ['--follow-tags', '--tags', '--all', '--no-verify']) {
+      await assert.rejects(perform(withOption(option), { writes: 'push', runner }), WriteShapeError, option);
+    }
+    assert.equal((await perform(withOption('-u'), { writes: 'push', runner })).code, EXIT.OK);
+    assert.equal(calls.length, 1);
+  });
+
+  it('merges only with a verdict for this PR: a pass written for another PR is refused even on the same head commit', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'merged'; };
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const forOther = await verdictFile({ pr: 'example-org/example-app#13' });
+    await assert.rejects(perform(['--class', 'merge', '--record-file', file, '--verdict-file', forOther, ...mergeCmd], { writes: 'merge', runner }), /verdict is for example-org\/example-app#13/);
+    const guard = await cli('guard-merge', '--record-file', file, '--verdict-file', forOther, ...mergeCmd);
+    assert.equal(guard.code, EXIT.REJECTED);
+    assert.match(guard.stderr, /verdict is for example-org\/example-app#13, not example-org\/example-app#12/);
+    assert.equal(calls.length, 0);
+    const missingPr = await verdictFile({ pr: undefined });
+    assert.equal((await cli('guard-merge', '--record-file', file, '--verdict-file', missingPr, ...mergeCmd)).code, EXIT.USAGE);
+    assert.equal((await cli('guard-merge', '--record-file', file, '--verdict-file', await verdictFile(), ...mergeCmd)).code, EXIT.OK);
+  });
+
   it('resolves a review thread only with the exact mutation, and only as a review write', async () => {
     const calls = [];
     const runner = async (invocation) => { calls.push(invocation); return '{"data":{}}'; };
@@ -492,6 +538,33 @@ describe('#78 ledger command line: open questions and the run summary', () => {
     assert.deepEqual(open.map((q) => q.number), [2]);
     assert.equal((await run1(['question-add', '--key', 'a', '--text', 'First'])).out, 'already answered: 1');
     assert.equal((await run1(['question-add', '--key', 'c', '--text', 'Third'])).out, 'asked: 3', 'numbers are never reused');
+  });
+
+  it('gives every question its own number when several runs add questions at the same time', async () => {
+    const keys = Array.from({ length: 8 }, (_, i) => `question-${i}`);
+    const outputs = await Promise.all(keys.map((key) => run1(['question-add', '--key', key, '--text', `Text ${key}`])));
+    const numbers = outputs.map((o) => Number(o.out.split(': ')[1])).sort((a, b) => a - b);
+    assert.deepEqual(numbers, [1, 2, 3, 4, 5, 6, 7, 8], 'no number is handed out twice and none is lost');
+    const open = JSON.parse((await run1(['question-list'])).out);
+    assert.equal(open.length, 8, 'no question overwrote another');
+  });
+
+  it('gives one number to the same question asked by several runs at once', async () => {
+    const outputs = await Promise.all(Array.from({ length: 6 }, () => run1(['question-add', '--key', 'same', '--text', 'The same question'])));
+    assert.equal(new Set(outputs.map((o) => o.out.split(': ')[1])).size, 1);
+    assert.equal(outputs.filter((o) => o.out.startsWith('asked:')).length, 1, 'exactly one run created it');
+    assert.equal(JSON.parse((await run1(['question-list'])).out).length, 1);
+  });
+
+  it('answers a question under the lock, so an answer and a new question do not overwrite each other', async () => {
+    await run1(['question-add', '--key', 'a', '--text', 'First']);
+    await Promise.all([
+      run1(['question-answer', '--number', '1', '--answer', 'yes']),
+      ...['b', 'c', 'd'].map((key) => run1(['question-add', '--key', key, '--text', `Question ${key}`])),
+    ]);
+    const open = JSON.parse((await run1(['question-list'])).out);
+    assert.deepEqual(open.map((q) => q.key).sort(), ['b', 'c', 'd']);
+    assert.deepEqual(open.map((q) => q.number).sort((a, b) => a - b), [2, 3, 4]);
   });
 
   it('rejects an answer for a question that does not exist and a question with no key or text', async () => {
@@ -545,11 +618,15 @@ describe('#78 ledger command line: open questions and the run summary', () => {
 describe('#78 ledger command line: a review, an approval, and a thread reply are recorded and never repeated', () => {
   useStateDir();
 
-  const perform = (args, { writes, runner, threadOwner = async () => ({ repo: 'example-org/example-app', number: 12 }) }) => run(['perform', ...args], {
+  const perform = (args, {
+    writes, runner, threadOwner = async () => ({ repo: 'example-org/example-app', number: 12 }),
+    remoteUrl = async () => 'git@github.com:example-org/example-app.git',
+  }) => run(['perform', ...args], {
     env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
     runner,
     refresh: async (record) => record,
     threadOwner,
+    remoteUrl,
     now: () => NOW,
   });
   const recording = () => {

@@ -264,8 +264,30 @@ export async function fetchIssueLabels(issueRepo, issueNumber, api = (args) => c
   }
 }
 
-/** The repository of a closing issue reference; a reference without one is in the PR's own repository. */
+// "fixes #7", "Closes owner/repo#7", "refs #7", "related to #7", "part of #7": the ways a PR points at an issue.
+const ISSUE_REFERENCE_RE = /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?|references?|relat(?:es|ed) to|part of)\s*:?\s+((?:[\w.-]+\/[\w.-]+)?#\d+)/gi;
+
+/**
+ * Every issue a PR links: GitHub's closing references plus the issues the description names with a keyword such as
+ * `refs #7`, which GitHub does not count as closing. HTML comments are ignored, because the PR template's own
+ * instructions contain example references such as "fixes #1".
+ * @returns {{repo: string, number: number}[]} without duplicates
+ */
+export function linkedIssueRefs(pr, prRepo) {
+  const found = new Map();
+  const add = (repo, number) => found.set(`${repo.toLowerCase()}#${number}`, { repo, number });
+  for (const ref of pr.closingIssuesReferences ?? []) add(issueRepoOf(ref, prRepo), ref.number);
+  const body = String(pr.body ?? '').replace(/<!--[\s\S]*?-->/g, '');
+  for (const [, token] of body.matchAll(ISSUE_REFERENCE_RE)) {
+    const [repo, number] = token.split('#');
+    add(repo || prRepo, Number(number));
+  }
+  return [...found.values()];
+}
+
+/** The repository of an issue reference; a reference without one is in the PR's own repository. */
 function issueRepoOf(ref, prRepo) {
+  if (ref.repo) return ref.repo;
   const r = ref.repository;
   if (r?.nameWithOwner) return r.nameWithOwner;
   return r?.owner?.login && r?.name ? `${r.owner.login}/${r.name}` : prRepo;
@@ -285,7 +307,7 @@ export async function fetchIceboxIssues(prRepo, closingRefs = [], api = undefine
 export async function loadGithub(repo, number) {
   const fields = 'number,title,author,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,'
     + 'reviewDecision,latestReviews,reviewRequests,maintainerCanModify,commits,statusCheckRollup,'
-    + 'closingIssuesReferences,url,createdAt,updatedAt';
+    + 'closingIssuesReferences,body,url,createdAt,updatedAt';
   const view = () => cli('gh', ['pr', 'view', String(number), '--repo', repo, '--json', fields]);
   let pr = await view();
   if (pr.mergeStateStatus === 'UNKNOWN') {
@@ -294,7 +316,7 @@ export async function loadGithub(repo, number) {
   }
   // `gh pr view` has no author association; the REST pull request endpoint does.
   const [baseMerges, unresolvedThreads, iceboxIssues, rest] = await Promise.all([
-    verifiedBaseMergesFor(repo, pr), fetchUnresolvedThreads(repo, number), fetchIceboxIssues(repo, pr.closingIssuesReferences),
+    verifiedBaseMergesFor(repo, pr), fetchUnresolvedThreads(repo, number), fetchIceboxIssues(repo, linkedIssueRefs(pr, repo)),
     cli('gh', ['api', `repos/${repo}/pulls/${number}`])]);
   return normalizeGithub(repo, { ...pr, authorAssociation: rest.author_association }, baseMerges, unresolvedThreads, { iceboxIssues });
 }

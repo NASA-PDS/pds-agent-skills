@@ -6,8 +6,8 @@ import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
   Ledger, LedgerError, MergeGuardError, RESOLVE_THREAD_QUERY, UnknownWriteClassError, WRITE_CLASSES, WriteShapeError,
-  assertCommandMatchesClass, assertPushTarget, assertTargetMatches, createWriteGate, guardMerge, ledgerPath, postComment,
-  reclaimStaleLock, stateDir, validateVerdict,
+  assertCommandMatchesClass, assertPushRemote, assertPushTarget, assertTargetMatches, createWriteGate, guardMerge, ledgerPath,
+  parseRemoteUrl, postComment, pushDirectory, reclaimStaleLock, stateDir, validateVerdict,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { NOW, OPTIONS, githubRecord, gitlabRecord } from './helpers.mjs';
 
@@ -403,6 +403,15 @@ describe('#78 each write class runs only its own commands', () => {
     assert.doesNotThrow(() => run('approval', 'glab', 'mr', 'approve', '5'));
   });
 
+  it('requires the POST to be explicit: a gh api call with no method is a read', () => {
+    const reviews = 'repos/example-org/example-app/pulls/12/reviews';
+    const comments = 'repos/example-org/example-app/pulls/12/comments';
+    for (const args of [['api', reviews], ['api', comments], ['api', comments, '--input', '/tmp/x.json'], ['api', comments, '-f', 'body=x']]) {
+      assert.throws(() => run('review', 'gh', ...args), /explicit --method POST/, args.join(' '));
+    }
+    assert.doesNotThrow(() => run('review', 'gh', 'api', '--method', 'POST', comments, '--input', '/tmp/x.json'));
+  });
+
   it('lets gh api use POST only', () => {
     const path = 'repos/example-org/example-app/pulls/12/comments';
     for (const method of [['--method', 'POST'], ['-X', 'POST'], ['--method=post'], ['-XPOST']]) {
@@ -421,7 +430,7 @@ describe('#78 each write class runs only its own commands', () => {
 
   it('lets gh api post only to a pull request review or review comment', () => {
     assert.doesNotThrow(() => run('review', 'gh', 'api', 'repos/example-org/example-app/pulls/12/reviews', '--method', 'POST'));
-    assert.doesNotThrow(() => run('review', 'gh', 'api', 'repos/example-org/example-app/pulls/12/comments'));
+    assert.doesNotThrow(() => run('review', 'gh', 'api', '--method', 'POST', 'repos/example-org/example-app/pulls/12/comments'));
     for (const path of ['repos/example-org/example-app/issues/12', 'repos/example-org/example-app/pulls/12', 'user', 'graphql']) {
       assert.throws(() => run('review', 'gh', 'api', path), WriteShapeError, path);
     }
@@ -579,6 +588,49 @@ describe('#78 a push goes only to the PR branch', () => {
     assert.throws(() => assertPushTarget({ command: 'git', args: ['push', 'origin', 'x'] }, {}), /needs the PR record/);
   });
 
+  it('allows only the push options that cannot push more than the one branch', () => {
+    for (const option of ['-u', '--set-upstream', '-q', '--quiet', '-v', '--verbose', '-n', '--dry-run']) {
+      assert.doesNotThrow(() => push('push', option, 'origin', 'feature/retry-backoff'), option);
+    }
+    for (const option of ['--follow-tags', '--tags', '--all', '--branches', '--mirror', '--no-verify', '--force', '--repo=other',
+      '--receive-pack=x', '-o', '--push-option=x', '--atomic', '--signed']) {
+      assert.throws(() => push('push', option, 'origin', 'feature/retry-backoff'), WriteShapeError, option);
+    }
+  });
+
+  it('reads the host and repository out of every kind of remote URL', () => {
+    for (const url of [
+      'git@github.com:Example-Org/Example-App.git', 'https://github.com/example-org/example-app', 'https://github.com/example-org/example-app.git/',
+      'ssh://git@github.com/example-org/example-app.git', 'https://user:token@github.com/example-org/example-app.git',
+    ]) {
+      assert.deepEqual(parseRemoteUrl(url), { host: 'github.com', repo: 'example-org/example-app' }, url);
+    }
+    assert.deepEqual(parseRemoteUrl('git@git.example.com:group/sub/project.git'), { host: 'git.example.com', repo: 'group/sub/project' });
+    assert.equal(parseRemoteUrl('not a url'), null);
+    assert.equal(parseRemoteUrl(''), null);
+  });
+
+  it('requires origin in the worktree to be the PR repository, on the right host', () => {
+    const github = { provider: 'github', repo: REPO };
+    assert.doesNotThrow(() => assertPushRemote(`git@github.com:${REPO}.git`, github));
+    assert.doesNotThrow(() => assertPushRemote(`https://github.com/${REPO.toUpperCase()}`, github), 'case does not matter');
+    for (const url of [
+      'git@github.com:example-org/other-app.git', 'git@github.com:other-org/example-app.git', `git@git.example.com:${REPO}.git`,
+      `https://evil.example.com/github.com/${REPO}`, 'nonsense',
+    ]) {
+      assert.throws(() => assertPushRemote(url, github), /origin in the worktree is/, url);
+    }
+    const gitlab = { provider: 'gitlab', repo: REPO };
+    assert.doesNotThrow(() => assertPushRemote(`git@git.example.com:${REPO}.git`, gitlab, 'git.example.com'));
+    assert.throws(() => assertPushRemote(`git@github.com:${REPO}.git`, gitlab, 'git.example.com'), /origin in the worktree is/);
+    assert.throws(() => assertPushRemote(`git@git.example.com:${REPO}.git`, gitlab), /origin in the worktree is/, 'no GitLab host configured');
+  });
+
+  it('knows which directory a push runs in', () => {
+    assert.equal(pushDirectory({ command: 'git', args: ['-C', '/work/tree', 'push', 'origin', 'x'] }), '/work/tree');
+    assert.equal(pushDirectory({ command: 'git', args: ['push', 'origin', 'x'] }), null);
+  });
+
   it('leaves commands that are not a push to the class check', () => {
     assert.doesNotThrow(() => assertPushTarget({ command: 'git', args: ['status'] }, {}));
   });
@@ -641,6 +693,23 @@ describe('#78 resolving a review thread is the only GraphQL call', () => {
     assert.throws(() => graphql('-f', 'id=PRRT_x'), WriteShapeError, 'no query');
   });
 
+  it('accepts the two fields in either order', () => {
+    assert.doesNotThrow(() => graphql('-f', 'id=PRRT_x', '-f', `query=${RESOLVE_THREAD_QUERY}`));
+  });
+
+  it('rejects every extra argument: a method, an input file, another host, another field, or a different flag', () => {
+    const base = ['-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_x'];
+    for (const extra of [
+      ['-X', 'DELETE'], ['--method', 'DELETE'], ['--method', 'POST'], ['--input', '/tmp/x.json'], ['--hostname', 'git.example.com'],
+      ['-f', 'extra=1'], ['-F', 'extra=1'], ['--paginate'], ['--jq', '.'],
+    ]) {
+      assert.throws(() => graphql(...base, ...extra), WriteShapeError, extra.join(' '));
+      assert.throws(() => graphql(...extra, ...base), WriteShapeError, `${extra.join(' ')} first`);
+    }
+    assert.throws(() => graphql('-F', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_x'), WriteShapeError, '-F in place of -f');
+    assert.throws(() => graphql('-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id='), WriteShapeError, 'an empty id');
+  });
+
   it('is not a way to merge, approve, or push: it runs only as the review class', () => {
     const args = ['api', 'graphql', '-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_x'];
     for (const writeClass of ['comment', 'approval', 'merge', 'push', 'update-branch']) {
@@ -657,7 +726,13 @@ describe('#78 the verifier verdict record', () => {
 
   it('accepts a record with the head commit, warnings, and passed checks, and returns what the gate needs', () => {
     const result = validateVerdict(verdict({ warnings: [{ id: 'T4', evidence: 'no AI box' }], passed: ['I1', 'S1'] }));
-    assert.deepEqual(result, { verdict: 'pass', headSha: SHA });
+    assert.deepEqual(result, { verdict: 'pass', headSha: SHA, pr: 'example-org/example-app#12' });
+  });
+
+  it('requires the PR the verdict covers, because two PRs can share a head commit', () => {
+    for (const pr of [undefined, '', 'example-org/example-app', '12', 'has space#12']) {
+      assert.throws(() => validateVerdict(verdict({ pr })), /name the PR it covers/, String(pr));
+    }
   });
 
   it('requires the head commit the verdict covers', () => {
@@ -685,7 +760,16 @@ describe('#78 the verifier verdict record', () => {
     assert.throws(() => validateVerdict(verdict({ verdict: 'hold' })), /waitingFor/);
     assert.throws(() => validateVerdict(verdict({ verdict: 'hold', waitingFor: '  ' })), /waitingFor/);
     assert.deepEqual(validateVerdict(verdict({ verdict: 'hold', waitingFor: 'a release of the parser library with the fix' })),
-      { verdict: 'hold', headSha: SHA });
+      { verdict: 'hold', headSha: SHA, pr: 'example-org/example-app#12' });
+  });
+
+  it('binds a verdict file to its PR: a pass for another PR does not merge this one, even on the same head commit', () => {
+    const record = { ...mergeRecord(), verifierPr: 'example-org/example-app#12' };
+    assert.doesNotThrow(() => guardMerge(mergeCommand, record));
+    assert.doesNotThrow(() => guardMerge(mergeCommand, { ...record, verifierPr: 'EXAMPLE-ORG/Example-App#12' }), 'case does not matter');
+    for (const verifierPr of ['example-org/example-app#13', 'example-org/other-app#12']) {
+      assert.throws(() => guardMerge(mergeCommand, { ...record, verifierPr }), /verdict is for .* not example-org\/example-app#12/, verifierPr);
+    }
   });
 
   it('never lets a hold, block, or fix verdict reach a merge', () => {

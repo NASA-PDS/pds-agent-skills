@@ -7,6 +7,7 @@
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { withFileLock } from './file-lock.mjs';
 
 export class QuestionError extends Error {}
 
@@ -41,6 +42,21 @@ export class OpenQuestions {
       throw new QuestionError(`The open questions file is malformed: ${file}`);
     }
     return new OpenQuestions(file, data);
+  }
+
+  /**
+   * Change the questions and save them while holding the file's lock, reading the file again under the lock.
+   * Two runs that both add a question each get their own number, and neither overwrites the other's.
+   * @param {string} dir the state directory
+   * @param {(questions: OpenQuestions) => any} change called with the freshly loaded questions; its result is returned
+   */
+  static async mutate(dir, change) {
+    return withFileLock(path.join(dir, `${FILE_NAME}.lock`), async () => {
+      const questions = await OpenQuestions.load(dir);
+      const result = await change(questions);
+      await questions.save();
+      return result;
+    });
   }
 
   /**

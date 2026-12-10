@@ -45,8 +45,10 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  createWriteGate, guardMerge, isResolveThreadInvocation, postComment, resolveThreadId, stateDir, validateVerdict,
+  assertPushRemote, createWriteGate, guardMerge, isResolveThreadInvocation, postComment, pushDirectory, resolveThreadId,
+  stateDir, validateVerdict,
 } from './ledger.mjs';
+import { LockTimeoutError } from './file-lock.mjs';
 import { OpenQuestions, QuestionError, writeSummary } from './open-questions.mjs';
 import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
 
@@ -146,8 +148,8 @@ async function readVerdict(options) {
   const flags = options['verifier-verdict'] !== undefined || options['verifier-head'] !== undefined;
   if (options['verdict-file'] !== undefined) {
     if (flags) throw new CliUsageError('Give --verdict-file, or --verifier-verdict with --verifier-head, not both');
-    const { verdict, headSha } = validateVerdict(await readJsonFile(options['verdict-file'], 'a verifier verdict'));
-    return { verifierVerdict: verdict, verifierHead: headSha };
+    const { verdict, headSha, pr } = validateVerdict(await readJsonFile(options['verdict-file'], 'a verifier verdict'));
+    return { verifierVerdict: verdict, verifierHead: headSha, verifierPr: pr };
   }
   return {
     ...(options['verifier-verdict'] === undefined ? {} : { verifierVerdict: options['verifier-verdict'] }),
@@ -200,6 +202,16 @@ async function ownerOfThread(threadId) {
   }
 }
 
+/** The URL of `origin` in a worktree (the current directory when none is given). A local read: no network. */
+async function originUrlOf(directory) {
+  try {
+    const { stdout } = await execFileAsync('git', [...(directory ? ['-C', directory] : []), 'remote', 'get-url', 'origin']);
+    return stdout.trim();
+  } catch (err) {
+    throw new WriteCommandError(`Could not read origin in ${directory ?? 'the current directory'}: ${err.stderr || err.message}`);
+  }
+}
+
 /** Throw unless the thread the command resolves belongs to the PR the locator names. */
 async function assertThreadBelongsToPr(invocation, locator, threadOwner) {
   const threadId = resolveThreadId(invocation);
@@ -211,7 +223,9 @@ async function assertThreadBelongsToPr(invocation, locator, threadOwner) {
 }
 
 /** Run one write through the gate: dry run unless its class is enabled, deduplicated when it is a comment. */
-async function performWrite(options, tail, { env, now, runner, refresh, threadOwner }) {
+async function performWrite(options, tail, {
+  env, now, runner, refresh, threadOwner, remoteUrl,
+}) {
   need(options, 'class');
   if (tail.length === 0) throw new CliUsageError('Give the command to run after `--`');
   if (!ALLOWED_EXECUTABLES.has(tail[0])) {
@@ -227,11 +241,20 @@ async function performWrite(options, tail, { env, now, runner, refresh, threadOw
     const given = await readRecord(options);
     // Only a real merge needs fresh data; a dry run reads nothing from the network.
     const fresh = enabled.includes('merge') ? await refresh(given, now()) : given;
-    record = { ...fresh, verifierVerdict: given.verifierVerdict, verifierHead: given.verifierHead };
+    record = {
+      ...fresh, verifierVerdict: given.verifierVerdict, verifierHead: given.verifierHead, verifierPr: given.verifierPr,
+    };
   }
   // A push is checked against the PR's own branch, so it needs the PR's record. Without one the gate rejects the
   // push (after the shape checks), so a forceful or mistargeted push is refused with the reason it was refused for.
-  if (writeClass === 'push' && options['record-file'] !== undefined) record = await readRecord(options);
+  if (writeClass === 'push' && options['record-file'] !== undefined) {
+    record = await readRecord(options);
+    // The branch name is the PR's only in the PR's repository, so the worktree's origin must be that repository.
+    // This reads the local git config, not the network, so a dry run checks it too.
+    if (invocation.command === 'git' && /^(-C|push)$/.test(invocation.args[0] ?? '')) {
+      assertPushRemote(await remoteUrl(pushDirectory(invocation)), record, gitlabHost);
+    }
+  }
 
   if (options.kind === undefined) {
     const resolvingThread = isResolveThreadInvocation(invocation);
@@ -271,31 +294,30 @@ async function performWrite(options, tail, { env, now, runner, refresh, threadOw
 /** The open questions for the user, and the run summary that lists them. These write only local state files. */
 async function runQuestionCommand(command, options, { env, now }) {
   const dir = stateDir(env);
-  const questions = await OpenQuestions.load(dir);
+  // Adding and answering change the shared file, so they run under its lock and read it again inside the lock.
   switch (command) {
     case 'question-add': {
       need(options, 'key', 'text');
-      const { question, created } = questions.add({
+      const { question, created } = await OpenQuestions.mutate(dir, (questions) => questions.add({
         key: options.key, text: options.text, recommendation: options.recommendation ?? '',
         links: options.link === undefined ? [] : [options.link],
-      }, now());
-      if (created) await questions.save();
+      }, now()));
       let state = 'asked';
       if (!created) state = question.status === 'open' ? 'already open' : 'already answered';
       return { code: EXIT.OK, out: `${state}: ${question.number}` };
     }
     case 'question-answer': {
       need(options, 'number', 'answer');
-      questions.answer(Number(options.number), options.answer, now());
-      await questions.save();
+      await OpenQuestions.mutate(dir, (questions) => questions.answer(Number(options.number), options.answer, now()));
       return { code: EXIT.OK, out: `answered: ${options.number}` };
     }
     case 'question-list':
-      return { code: EXIT.OK, out: JSON.stringify(questions.open(), null, 2) };
+      return { code: EXIT.OK, out: JSON.stringify((await OpenQuestions.load(dir)).open(), null, 2) };
     default: {
       need(options, 'input');
       const input = await readJsonFile(options.input, 'the run summary input');
-      const { file, text } = await writeSummary(dir, { prs: input.prs, blocked: input.blocked, questions: questions.open() }, now());
+      const questions = (await OpenQuestions.load(dir)).open();
+      const { file, text } = await writeSummary(dir, { prs: input.prs, blocked: input.blocked, questions }, now());
       return { code: EXIT.OK, out: `${text}\nsaved: ${file}` };
     }
   }
@@ -309,6 +331,7 @@ async function runQuestionCommand(command, options, { env, now }) {
  */
 export async function run(argv, {
   env = process.env, now = () => Date.now(), runner = execRunner, refresh = refreshRecord, threadOwner = ownerOfThread,
+  remoteUrl = originUrlOf,
 } = {}) {
   const { command, options, tail } = parseArgv(argv);
 
@@ -318,7 +341,7 @@ export async function run(argv, {
     return { code: EXIT.OK, out: 'merge allowed' };
   }
 
-  if (command === 'perform') return performWrite(options, tail, { env, now, runner, refresh, threadOwner });
+  if (command === 'perform') return performWrite(options, tail, { env, now, runner, refresh, threadOwner, remoteUrl });
 
   if (['question-add', 'question-answer', 'question-list', 'summary-write'].includes(command)) {
     return runQuestionCommand(command, options, { env, now });
@@ -384,7 +407,7 @@ async function main() {
       process.exit(EXIT.COMMAND_FAILED);
     }
     if (err instanceof CliUsageError || err instanceof LedgerError || err instanceof UnknownWriteClassError
-      || err instanceof QuestionError) {
+      || err instanceof QuestionError || err instanceof LockTimeoutError) {
       console.error(err.message);
       process.exit(EXIT.USAGE);
     }

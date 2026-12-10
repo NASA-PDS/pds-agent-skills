@@ -8,7 +8,7 @@ import path from 'node:path';
 import {
   classify, parseArgs, excludeBotsGithub, excludeBotsGitlab, isInfraRepo, isReleasePr, countUnresolvedThreads,
   assertSearchComplete, SearchLimitError, TriageArgumentError, loadKeepOpen, unresolvedThreadAuthors,
-  KEEP_OPEN_EXTRA_DAYS, CliCommandError, fetchIceboxIssues, fetchIssueLabels, isMissingResourceError,
+  KEEP_OPEN_EXTRA_DAYS, CliCommandError, fetchIceboxIssues, fetchIssueLabels, isMissingResourceError, linkedIssueRefs,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
   GITHUB_CASE_NAMES, GITHUB_SEARCH_LISTING, GITLAB_SEARCH_LISTING, SKILL_DIR, OPTIONS,
@@ -277,6 +277,43 @@ describe('#74 icebox issues', () => {
   it('does not hold a PR with no icebox issue', () => {
     assert.equal(route('approvedClean').iceboxIssues.length, 0);
     assert.equal(route('approvedClean').route, 'merge');
+  });
+});
+
+describe('#74 every issue a PR links is checked for icebox, not only the closing ones', () => {
+  const refs = (pr) => linkedIssueRefs(pr, 'example-org/example-app').map((r) => `${r.repo}#${r.number}`);
+
+  it('reads the closing references and the issues named with a keyword, in this repository or another', () => {
+    const pr = {
+      closingIssuesReferences: [{ number: 7 }],
+      body: 'refs #8\n\nFixes example-org/other-app#9, related to #10. Part of: #11',
+    };
+    assert.deepEqual(refs(pr).sort(), [
+      'example-org/example-app#10', 'example-org/example-app#11', 'example-org/example-app#7', 'example-org/example-app#8', 'example-org/other-app#9',
+    ].sort());
+  });
+
+  it('counts an issue once, whichever way it is linked, and ignores a bare mention', () => {
+    assert.deepEqual(refs({ closingIssuesReferences: [{ number: 7 }], body: 'Closes #7 and fixes example-org/example-app#7' }), ['example-org/example-app#7']);
+    assert.deepEqual(refs({ body: 'This is like #12 but not the same, see the discussion in #13.' }), []);
+  });
+
+  it('ignores the example references inside the PR template\'s HTML comments', () => {
+    const body = '## Related Issues\n<!--\n  * fixes #1\n  * fixes #2\n  * refs #3\n-->\nrefs #7';
+    assert.deepEqual(refs({ body }), ['example-org/example-app#7']);
+  });
+
+  it('holds a PR whose only link to an icebox issue is a non-closing refs', async () => {
+    const api = async (args) => ({ labels: args[1].endsWith('/7') ? [{ name: 'icebox' }] : [] });
+    const found = await fetchIceboxIssues('example-org/example-app', linkedIssueRefs({ closingIssuesReferences: [], body: 'refs #7' }, 'example-org/example-app'), api);
+    assert.deepEqual(found, ['example-org/example-app#7']);
+    const rec = classify(githubRecord('approvedClean', undefined, undefined, 0, { iceboxIssues: found }), OPTIONS);
+    assert.equal(rec.route, 'hold');
+  });
+
+  it('handles a PR with no body and no references', () => {
+    assert.deepEqual(refs({}), []);
+    assert.deepEqual(refs({ body: null, closingIssuesReferences: null }), []);
   });
 });
 

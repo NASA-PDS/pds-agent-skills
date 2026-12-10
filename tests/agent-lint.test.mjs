@@ -320,6 +320,23 @@ describe('#75 review conversations, approvals, and holds are written into the st
     assert.match(skill, /A repository may carry a host prefix only for the locator's own provider/);
   });
 
+  it('documents the verdict PR binding, the strict resolve call, the explicit POST, the push remote, and the question lock', () => {
+    const skill = read(SKILL_DIR, 'SKILL.md');
+    for (const phrase of [
+      'the guard refuses a verdict whose `pr` is not the PR being merged',
+      'exactly those two `-f` fields and nothing else',
+      'accepts only an explicit `--method POST`',
+      'must be the PR\'s own repository on the right host',
+      'Adding and answering run under a lock and read the file again inside it',
+      'or one the description names with a keyword such as `refs #7`',
+      'A lookup that fails for any reason other than "not found" makes the PR an `error`',
+    ]) {
+      assert.ok(skill.includes(phrase), phrase);
+    }
+    assert.match(read(SKILL_DIR, 'standards.md'), /"pr": "owner\/repo#number"/);
+    assert.match(agentText('pr-triage'), /--verdict-file "\$VERDICT_FILE"/);
+  });
+
   it('gives every push and merge example the record file and the PR locator', () => {
     for (const [name, pattern] of [['pr-update', /perform --class push[^\n]*/], ['pr-triage', /perform --class merge[^\n]*/], ['pr-review', /perform --class merge[^\n]*/]]) {
       const example = agentText(name).match(pattern)?.[0];
