@@ -5,6 +5,7 @@
   "scripts": {
     "docusaurus": "docusaurus",
     "prebuild": "node src/conf/generate-marketplace.js && node src/conf/generate-file-manifests.js && node src/conf/create-marketplace-zips.js",
+    "test": "node --test tests/*.test.mjs",
     "start": "docusaurus start",
     "build": "docusaurus build",
     "swizzle": "docusaurus swizzle",
@@ -55,6 +56,6 @@
     ]
   },
   "engines": {
-    "node": ">=16.14"
+    "node": ">=18"
   }
 }

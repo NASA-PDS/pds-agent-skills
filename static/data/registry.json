@@ -283,9 +283,172 @@
       "type": "skill",
       "skill_file_url": "/pds-agent-skills/marketplace/skills/posting-theme-status-comments/SKILL.md",
       "zip_file_path": "assets/zip/posting-theme-status-comments.zip"
+    },
+    {
+      "name": "triaging-open-prs",
+      "displayName": "Triage Open Pull Requests",
+      "description": "Triage every open, non-bot pull request and merge request across NASA-PDS GitHub and the PDS GitLab. Routes each one to merge, review, update, author ping, branch update, draft nudge, or human escalation; read-only dry run by default. Includes the merge gate, the approval and escalation rules, and the PR and commit standards checklist used by the PR swarm agents. Use when the user asks to triage open PRs, run the PR swarm, find mergeable or stale PRs, or see what needs review.",
+      "category": "development-workflow",
+      "tags": [
+        "github",
+        "gitlab",
+        "pull-requests",
+        "triage",
+        "code-review",
+        "pds"
+      ],
+      "example": "Triage the open pull requests and tell me which are ready to merge",
+      "lastUpdated": "2026-12-08",
+      "bundled_in": "pr-swarm",
+      "type": "skill",
+      "skill_file_url": "/pds-agent-skills/marketplace/skills/triaging-open-prs/SKILL.md",
+      "zip_file_path": "assets/zip/triaging-open-prs.zip"
     }
   ],
-  "agents": [],
+  "agents": [
+    {
+      "name": "pr-triage",
+      "displayName": "PR Swarm Orchestrator",
+      "description": "Orchestrator for the PDS pull request swarm. Triages all open non-bot PRs and MRs, merges those that pass the merge gate, and dispatches the review, verify, update, and manager agents. Dry run by default. Run as the main-thread agent with claude --agent pr-triage.",
+      "category": "development-workflow",
+      "tags": [
+        "github",
+        "gitlab",
+        "pull-requests",
+        "orchestration",
+        "pds"
+      ],
+      "example": "Run the PR swarm in dry run mode and show me the plan",
+      "lastUpdated": "2026-12-08",
+      "dependencies": [
+        "triaging-open-prs",
+        "pr-review",
+        "pr-verifier",
+        "pr-update",
+        "pr-team-manager"
+      ],
+      "bundled_in": "pr-swarm",
+      "type": "agent",
+      "skill_file_url": "/pds-agent-skills/marketplace/agents/pr-triage/AGENT.md",
+      "zip_file_path": "assets/zip/pr-triage.zip"
+    },
+    {
+      "name": "pr-review",
+      "displayName": "PR Code Reviewer",
+      "description": "Reviews a PDS pull request with the code-review skill, focused on the changes since the last review. Posts inline comments and changes requested, or approves and merges when the merge gate passes, or sends minor fixes to the update agent. Works in assess and submit modes.",
+      "category": "development-workflow",
+      "tags": [
+        "github",
+        "code-review",
+        "pull-requests",
+        "pds"
+      ],
+      "example": "Review this pull request and tell me whether it can be approved",
+      "lastUpdated": "2026-12-08",
+      "dependencies": [
+        "triaging-open-prs"
+      ],
+      "bundled_in": "pr-swarm",
+      "type": "agent",
+      "skill_file_url": "/pds-agent-skills/marketplace/agents/pr-review/AGENT.md",
+      "zip_file_path": "assets/zip/pr-review.zip"
+    },
+    {
+      "name": "pr-verifier",
+      "displayName": "PR Requirements and Standards Verifier",
+      "description": "Verifies that a PDS pull request does what its linked issue says, includes test evidence, and meets team standards for title, description, commits, documentation, secrets, and Terraform. Read-only; returns a pass, fix, block, or hold verdict.",
+      "category": "development-workflow",
+      "tags": [
+        "github",
+        "standards",
+        "testing",
+        "pull-requests",
+        "pds"
+      ],
+      "example": "Check whether this pull request meets the team standards and has test evidence",
+      "lastUpdated": "2026-12-08",
+      "dependencies": [
+        "triaging-open-prs",
+        "terraform-conventions"
+      ],
+      "bundled_in": "pr-swarm",
+      "type": "agent",
+      "skill_file_url": "/pds-agent-skills/marketplace/agents/pr-verifier/AGENT.md",
+      "zip_file_path": "assets/zip/pr-verifier.zip"
+    },
+    {
+      "name": "pr-update",
+      "displayName": "PR Updater",
+      "description": "Updates a PR branch from triage or review findings in an isolated git worktree: addresses review feedback, fixes failing CI, resolves conflicts on the user's own PRs, updates the branch from its base, and applies minor documentation and metadata fixes. Never reviews or approves its own changes.",
+      "category": "development-workflow",
+      "tags": [
+        "github",
+        "git",
+        "pull-requests",
+        "ci",
+        "pds"
+      ],
+      "example": "Fix the failing checks and merge conflict on my pull request",
+      "lastUpdated": "2026-12-08",
+      "dependencies": [
+        "triaging-open-prs"
+      ],
+      "bundled_in": "pr-swarm",
+      "type": "agent",
+      "skill_file_url": "/pds-agent-skills/marketplace/agents/pr-update/AGENT.md",
+      "zip_file_path": "assets/zip/pr-update.zip"
+    },
+    {
+      "name": "pr-team-manager",
+      "displayName": "PR Swarm Manager",
+      "description": "Oversees the PDS pull request swarm. Audits the other agents' findings for accuracy, concision, and best practices before anything is posted or merged, answers their questions first, and escalates unresolved items to the user as numbered questions. Read-only.",
+      "category": "development-workflow",
+      "tags": [
+        "oversight",
+        "quality",
+        "pull-requests",
+        "pds"
+      ],
+      "example": "Audit the swarm's review findings before they are posted",
+      "lastUpdated": "2026-12-08",
+      "dependencies": [
+        "triaging-open-prs"
+      ],
+      "bundled_in": "pr-swarm",
+      "type": "agent",
+      "skill_file_url": "/pds-agent-skills/marketplace/agents/pr-team-manager/AGENT.md",
+      "zip_file_path": "assets/zip/pr-team-manager.zip"
+    }
+  ],
+  "bundles": [
+    {
+      "name": "pr-swarm",
+      "displayName": "PDS Pull Request Swarm",
+      "description": "Installs the whole PDS pull request swarm in one step: the triage skill with its merge gate and standards checklist, the terraform-conventions skill, and the orchestrator, review, verifier, update, and manager agents. Run the orchestrator with claude --agent pr-triage.",
+      "category": "development-workflow",
+      "tags": [
+        "github",
+        "gitlab",
+        "pull-requests",
+        "orchestration",
+        "pds"
+      ],
+      "example": "Install the PR swarm and run it in dry run mode",
+      "lastUpdated": "2026-12-08",
+      "skills": [
+        "triaging-open-prs",
+        "terraform-conventions"
+      ],
+      "agents": [
+        "pr-triage",
+        "pr-review",
+        "pr-verifier",
+        "pr-update",
+        "pr-team-manager"
+      ],
+      "type": "bundle"
+    }
+  ],
   "mcp": [],
   "metadata": {
     "categoryIcons": {
