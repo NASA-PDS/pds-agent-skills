@@ -356,7 +356,7 @@
     {
       "name": "pr-verifier",
       "displayName": "PR Requirements and Standards Verifier",
-      "description": "Verifies that a PDS pull request does what its linked issue says, includes test evidence, and meets team standards for title, description, commits, documentation, secrets, and Terraform. Read-only; returns a pass, fix, or block verdict.",
+      "description": "Verifies that a PDS pull request does what its linked issue says, includes test evidence, and meets team standards for title, description, commits, documentation, secrets, and Terraform. Read-only; returns a pass, fix, block, or hold verdict.",
       "category": "development-workflow",
       "tags": [
         "github",

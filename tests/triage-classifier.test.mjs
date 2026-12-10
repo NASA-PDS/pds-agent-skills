@@ -1,11 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import {
   classify, parseArgs, excludeBotsGithub, excludeBotsGitlab, isInfraRepo, isReleasePr, countUnresolvedThreads,
-  assertSearchComplete, SearchLimitError, TriageArgumentError,
+  assertSearchComplete, SearchLimitError, TriageArgumentError, loadKeepOpen, unresolvedThreadAuthors,
+  KEEP_OPEN_EXTRA_DAYS,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
   GITHUB_CASE_NAMES, GITHUB_SEARCH_LISTING, GITLAB_SEARCH_LISTING, SKILL_DIR, OPTIONS,
@@ -196,11 +199,139 @@ describe('#74 unresolved review threads', () => {
     assert.equal(githubRecord('approvedClean').unresolvedDiscussions, false);
   });
 
-  it('sends an approved, clean PR with unresolved threads to update instead of merge', () => {
+  it('never routes an approved, clean PR with unresolved threads to merge: someone else\'s PR gets Request changes', () => {
     assert.equal(route('approvedClean').route, 'merge');
     const rec = classify(githubRecord('approvedClean', undefined, undefined, 3), OPTIONS);
+    assert.equal(rec.route, 'request-changes');
+    assert.match(rec.reasons.join(' '), /unresolved discussions: 3 open conversations/);
+  });
+
+  it('names who opened the open conversations', () => {
+    const detail = { count: 2, authors: ['copilot-pull-request-reviewer', 'carol-reviewer'] };
+    const rec = classify(githubRecord('approvedClean', undefined, undefined, detail), OPTIONS);
+    assert.equal(rec.route, 'request-changes');
+    assert.match(rec.reasons.join(' '), /2 open conversations from copilot-pull-request-reviewer, carol-reviewer/);
+    assert.deepEqual(rec.unresolvedThreadAuthors, detail.authors);
+  });
+
+  it('lists each distinct author of an unresolved thread once and ignores resolved threads', () => {
+    const thread = (isResolved, login) => ({ isResolved, comments: { nodes: [{ author: { login } }] } });
+    assert.deepEqual(unresolvedThreadAuthors([thread(false, 'a'), thread(true, 'b'), thread(false, 'a'), thread(false, 'c')]), ['a', 'c']);
+    assert.deepEqual(unresolvedThreadAuthors(), []);
+  });
+
+  it('sends the user\'s own PR with unresolved threads to pr-update, which resolves them', () => {
+    const rec = classify(githubRecord('approvedClean', undefined, undefined, 2), { ...OPTIONS, me: 'alice-dev' });
     assert.equal(rec.route, 'update');
     assert.match(rec.reasons.join(' '), /unresolved discussions/);
+  });
+
+  it('routes a PR that is already in changes requested to update, not a second Request changes review', () => {
+    const rec = classify(githubRecord('changesRequested', undefined, undefined, 2), OPTIONS);
+    assert.equal(rec.route, 'update');
+  });
+
+  it('does not let open conversations on an unreviewed PR skip the Request changes review', () => {
+    const rec = classify(githubRecord('unreviewed', undefined, undefined, 1), OPTIONS);
+    assert.equal(rec.route, 'request-changes');
+  });
+});
+
+describe('#74 approved PRs that still need a review', () => {
+  it('routes an approved but BLOCKED PR with a requested reviewer to review, naming the reviewers', () => {
+    const rec = route('approvedBlockedReviewRequested');
+    assert.equal(rec.route, 'review');
+    assert.deepEqual(rec.requestedReviewers, ['example-committers', 'dana-owner']);
+    assert.match(rec.reasons.join(' '), /required review from example-committers, dana-owner/);
+  });
+
+  it('cannot supply the review on the user\'s own PR, and says who is missing', () => {
+    const rec = classify(githubRecord('approvedBlockedReviewRequested'), { ...OPTIONS, me: 'alice-dev' });
+    assert.equal(rec.route, 'skip');
+    assert.match(rec.reasons.join(' '), /example-committers.*cannot approve your own PR/);
+  });
+
+  it('skips an approved BLOCKED PR with no requested reviewer and says a required review or rule is unmet', () => {
+    const rec = route('approvedBlocked');
+    assert.equal(rec.route, 'skip');
+    assert.match(rec.reasons.join(' '), /BLOCKED, not CLEAN \(a required review or rule is unmet\)/);
+  });
+
+  it('still never merges an approved BLOCKED PR, whoever is requested', () => {
+    assert.notEqual(route('approvedBlockedReviewRequested').route, 'merge');
+  });
+});
+
+describe('#74 icebox issues', () => {
+  it('holds a PR whose linked issue is labeled icebox, and names the issue', () => {
+    const rec = classify(githubRecord('approvedClean', undefined, undefined, 0, { iceboxIssues: ['example-org/example-app#7'] }), OPTIONS);
+    assert.equal(rec.route, 'hold');
+    assert.match(rec.reasons.join(' '), /example-org\/example-app#7 is icebox/);
+  });
+
+  it('holds an unreviewed PR on an icebox issue too, so it never reaches a merge', () => {
+    const rec = classify(githubRecord('unreviewed', undefined, undefined, 0, { iceboxIssues: ['example-org/example-app#7'] }), OPTIONS);
+    assert.equal(rec.route, 'hold');
+  });
+
+  it('does not hold a PR with no icebox issue', () => {
+    assert.equal(route('approvedClean').iceboxIssues.length, 0);
+    assert.equal(route('approvedClean').route, 'merge');
+  });
+});
+
+describe('#74 outside contributors', () => {
+  it('marks a PR whose author is not a member or owner of the organization', () => {
+    assert.equal(route('outsideContributor').outsideContributor, true);
+    assert.equal(route('approvedClean').outsideContributor, false);
+  });
+
+  it('does not guess when GitHub does not say what the author is', () => {
+    const rec = githubRecord('approvedClean');
+    assert.equal(rec.outsideContributor, false);
+  });
+});
+
+describe('#74 the keep-open list and the user\'s own drafts', () => {
+  const keepOpen = new Set(['example-org/example-app#12']);
+
+  it('nudges the user\'s own stale draft like any other', () => {
+    const rec = route('draftIdle', { options: { ...OPTIONS, me: 'alice-dev' } });
+    assert.equal(rec.mine, true);
+    assert.equal(rec.route, 'nudge-draft');
+  });
+
+  it(`leaves a keep-open draft alone until it has been idle ${KEEP_OPEN_EXTRA_DAYS} days past the stale threshold`, () => {
+    const early = route('draftIdle', { options: { ...OPTIONS, keepOpen } });
+    assert.equal(early.stale, true);
+    assert.equal(early.route, 'skip');
+    assert.match(early.reasons.join(' '), /keep-open list; it is nudged after 44 idle days, idle 36 now/);
+    const late = route('draftIdle', { options: { ...OPTIONS, keepOpen, staleDays: 14 - 10 } });
+    assert.equal(late.route, 'nudge-draft', 'idle 36 days is past 4 + 30');
+  });
+
+  it('reads the list from a JSON file, matching case-insensitively, and treats a missing file as empty', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'pr-swarm-keep-'));
+    try {
+      const file = path.join(dir, 'keep-open.json');
+      assert.equal((await loadKeepOpen(file)).size, 0);
+      await writeFile(file, JSON.stringify(['Example-Org/Example-App#12']));
+      assert.equal((await loadKeepOpen(file)).has('example-org/example-app#12'), true);
+      await writeFile(file, '{"not": "a list"}');
+      await assert.rejects(loadKeepOpen(file), TriageArgumentError);
+      await writeFile(file, '["example-org/example-app"]');
+      await assert.rejects(loadKeepOpen(file), /owner\/repo#number/);
+      await writeFile(file, 'not json');
+      await assert.rejects(loadKeepOpen(file), /not valid JSON/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('defaults the list to keep-open.json in the state directory', () => {
+    const args = parseArgs(['--me', 'a', '--no-gitlab'], { PR_SWARM_STATE_DIR: '/state' });
+    assert.equal(args.keepOpenFile, path.join('/state', 'keep-open.json'));
+    assert.equal(parseArgs(['--me', 'a', '--no-gitlab', '--keep-open-file', '/x/k.json'], {}).keepOpenFile, '/x/k.json');
   });
 });
 

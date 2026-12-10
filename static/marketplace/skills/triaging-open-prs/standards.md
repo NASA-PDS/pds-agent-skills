@@ -1,8 +1,8 @@
 # PDS Pull Request and Commit Standards
 
-Version: 0.1.0 (draft)
+Version: 0.2.0 (draft)
 
-This is a draft checklist read by the `pr-verifier` agent. It is expected to move to the general PDS development guidelines repository (the renamed `terra-wrangler`). Until then the plugin reads this pinned copy; when the guidelines repository publishes the standards, update this file from it and bump the version above.
+This is a draft checklist read by the `pr-verifier` agent. It is expected to move to the PDS developer handbook repository (`pds-dev-handbook`). Until then the plugin reads this pinned copy; when the handbook publishes the standards, update this file from it and bump the version above. Section 10, review conversations, is a general rule for every PDS repository and belongs in the handbook's git-and-pr guidance.
 
 Each item has an ID so findings can cite it, and a severity:
 
@@ -32,6 +32,7 @@ Sources: the organization pull request template, the PDS Engineering Node wiki (
 | I4 | The diff contains no unrelated changes (formatting sweeps, drive-by refactors) that the issue does not call for. | WARN |
 | I5 | A bug fix includes a test that fails without the fix and passes with it, or explains why that is not possible. | BLOCK for code changes |
 | I6 | A change labeled `breaking-change` or `backwards-incompatible`, or one that alters a public API, states the break and the migration path. | BLOCK |
+| I7 | No linked issue is labeled `icebox`. A PR on an icebox issue is held, and the swarm comments once asking for the ticket to be updated to reflect the state before the PR moves. | BLOCK |
 
 ## 3. Test evidence
 
@@ -45,6 +46,7 @@ Evidence may live in the PR description or in PR comments. Passing CI alone is n
 | E4 | If the PR states it was not tested, the rationale is given and is credible for the change type. | BLOCK for code changes, WARN otherwise |
 | E5 | Documentation-only, configuration-only, and comment-only changes do not require tests; missing evidence is reported as a warning. | WARN |
 | E6 | Infrastructure changes include plan output (for Terraform, `terraform plan` or `terragrunt plan`) or a statement that the change is not applied by the PR. | BLOCK for infrastructure code |
+| E7 | A code change from an outside contributor (an author whose association with the organization is not member or owner) that lacks tests is returned to the author with a request to add them. The swarm never writes tests for an outside contributor's PR. | BLOCK |
 
 ## 4. Commits
 
@@ -57,7 +59,7 @@ From the Git and GitHub Guide.
 | C3 | The body explains what and why, not how, when the change is not trivial. | WARN |
 | C4 | Commits that refer to issues use autolinked references. | WARN |
 | C5 | No stray files: build output, IDE files, local configuration, credentials, large binaries. | BLOCK |
-| C6 | No Claude or other AI attribution trailers or signatures in commit messages. | FIX |
+| C6 | No Claude or other AI attribution trailers or signatures that the swarm or Claude adds to commit messages. A `Co-authored-by` trailer that GitHub Copilot's coding agent adds to its own commits is accurate authorship and is not a violation; the AI Assistance Disclosure (T4) covers it. | FIX |
 
 ## 5. Documentation
 
@@ -76,7 +78,7 @@ From the Git and GitHub Guide.
 | S1 | The Secrets Detection check passed and the diff exposes no keys, tokens, credentials, or PII. | BLOCK |
 | S2 | A changed `.secrets.baseline` only adds reviewed false positives. | BLOCK if it hides a real secret |
 | S3 | A public repository contains no real infrastructure values: account IDs, VPC, subnet, or AMI IDs, SSM parameter paths, ARNs, hostnames, IP ranges, CI identifiers, profile names, usernames, or email addresses. Generic placeholders are used instead. | BLOCK |
-| S4 | SonarCloud reports no new High or Critical findings. | BLOCK |
+| S4 | SonarCloud reports no new High or Critical findings. Read the severities and the coverage of the new code from SonarCloud's public API for the PR; a count in a bot comment is not enough. | BLOCK |
 | S5 | Strings passed to AWS resources (descriptions, names, tags) are ASCII only. | FIX |
 
 ## 7. Code quality
@@ -110,6 +112,16 @@ Applies when the PR touches a `terraform/` directory or `.tf`, `.hcl` files. Loa
 | B2 | Release candidates and release branches (`release/<version>`) are handled by a human, never by the swarm. | BLOCK for the swarm |
 | B3 | The branch is current with its base before merge. | FIX |
 
+## 10. Review conversations
+
+A general rule for every PDS repository. A conversation is a review thread opened by Copilot or by a developer.
+
+| ID | Check | Severity |
+|---|---|---|
+| R1 | Every review conversation is resolved before the PR merges: by an update that addresses it, or by a rationale posted on the thread, followed by resolving the thread. A PR with an unresolved conversation is in "Request changes", and a PR that is not gets one Request changes review that names the pending conversations. A low-severity Copilot thread is handled by R2. | BLOCK |
+| R2 | A low-severity Copilot thread that is still open is answered with a short rationale and resolved; it does not block the PR on its own. | WARN |
+| R3 | A conversation that cannot be resolved because the answer is unclear, or the fix is outside what the updater may change, stays open and goes to the user as a numbered question. The PR stays in "Request changes" until it is resolved. | BLOCK |
+
 ## Verdict format
 
 The verifier returns one record per PR:
@@ -117,16 +129,28 @@ The verifier returns one record per PR:
 ```json
 {
   "pr": "owner/repo#number",
-  "standardsVersion": "0.1.0",
-  "verdict": "pass | fix | block",
+  "standardsVersion": "0.2.0",
+  "headSha": "the head commit this verdict covers",
+  "verdict": "pass | fix | block | hold",
   "findings": [
     {"id": "E1", "severity": "BLOCK", "evidence": "what was seen, with a link", "fixable": false}
-  ]
+  ],
+  "warnings": [{"id": "T4", "evidence": "what was seen, with a link"}],
+  "passed": ["I1", "S1"],
+  "waitingFor": "only with hold: what the PR is waiting for"
 }
 ```
 
 - `pass`: no BLOCK findings and no FIX findings.
 - `fix`: only FIX findings remain; send to `pr-update`.
 - `block`: at least one BLOCK finding that needs the author; request changes.
+- `hold`: nothing the author or the updater can do now, because the PR waits for something outside it, such as a release of a dependency. `waitingFor` says what. The swarm comments once saying what it waits for, does not send the PR to `pr-update`, and checks it again on the next run.
+
+Rules for the record:
+
+- `headSha` is the head commit the verifier looked at. A verdict covers only that commit, and the merge gate rejects a verdict whose `headSha` is not the PR's current head.
+- Every finding and warning carries exactly one standard ID. A problem that touches several standards is listed as several findings, never as "I2/I3" or "E1 to E6".
+- `warnings` holds the WARN items and `passed` the IDs that were checked and are fine.
+- A `block` verdict always wins over a reviewer's `minor-fixes`: the PR gets changes requested, not a formatting push.
 
 WARN findings appear in the review comment in every case.

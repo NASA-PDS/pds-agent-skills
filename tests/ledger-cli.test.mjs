@@ -2,12 +2,14 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import { CliUsageError, EXIT, parseArgv, run } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
-import { MergeGuardError, UnknownWriteClassError, WriteShapeError } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
+import {
+  MergeGuardError, RESOLVE_THREAD_QUERY, UnknownWriteClassError, WriteShapeError,
+} from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { NOW, OPTIONS, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
 
 const CLI = path.join(SKILL_DIR, 'scripts', 'ledger-cli.mjs');
@@ -355,6 +357,183 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     await assert.rejects(perform(['--class', 'approval', ...mergeCmd], { writes: 'approval,merge', runner }), WriteShapeError);
     await assert.rejects(perform(['--class', 'push', '--', 'git', 'push', '--force'], { writes: 'push', runner }), WriteShapeError);
     assert.equal(runner.calls.length, 0);
+  });
+});
+
+describe('#78 ledger command line: records, verdict files, pushes, and thread resolution', () => {
+  useStateDir();
+
+  const mergeCmd = ['--', 'gh', 'pr', 'merge', '12', '--repo', 'example-org/example-app', '--squash'];
+  const perform = (args, { writes, runner = async () => 'ok', refresh = async (record) => record } = {}) => run(['perform', ...args], {
+    env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
+    runner,
+    refresh,
+    now: () => NOW,
+  });
+  const verdictFile = async (extra = {}) => {
+    const file = path.join(dir, 'verdict.json');
+    await writeFile(file, JSON.stringify({
+      pr: 'example-org/example-app#12', standardsVersion: '0.2.0', verdict: 'pass', headSha: SHA, findings: [], ...extra,
+    }));
+    return file;
+  };
+  /** The triage output file: a wrapper object holding every record, as `triage-prs.mjs --out` writes it. */
+  const triageFile = async (...records) => {
+    const file = path.join(dir, 'triage.json');
+    await writeFile(file, JSON.stringify({ generatedAt: new Date(NOW).toISOString(), total: records.length, records }));
+    return file;
+  };
+
+  it('picks the PR\'s record out of the triage output file with the locator, so the file can be passed as written', async () => {
+    const other = { ...classify(githubRecord('approvedBlocked'), OPTIONS), number: 99 };
+    const file = await triageFile(other, classify(githubRecord('approvedClean'), OPTIONS));
+    const result = await cli('guard-merge', '--record-file', file, ...PR, '--verdict-file', await verdictFile(), ...mergeCmd);
+    assert.equal(result.code, EXIT.OK, result.stderr);
+  });
+
+  it('says so when the triage file has no record for the PR, and when the locator is missing', async () => {
+    const file = await triageFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const verdict = await verdictFile();
+    const missing = await cli('guard-merge', '--record-file', file, '--provider', 'github', '--repo', 'example-org/example-app',
+      '--number', '77', '--verdict-file', verdict, ...mergeCmd);
+    assert.equal(missing.code, EXIT.USAGE);
+    assert.match(missing.stderr, /no record for example-org\/example-app#77/);
+    const noLocator = await cli('guard-merge', '--record-file', file, '--verdict-file', verdict, ...mergeCmd);
+    assert.equal(noLocator.code, EXIT.USAGE);
+    assert.match(noLocator.stderr, /--provider is required/);
+  });
+
+  it('merges from the triage output file through perform, with a verdict file naming the head', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'merged'; };
+    const file = await triageFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const args = ['--class', 'merge', '--record-file', file, ...PR, '--verdict-file', await verdictFile(), ...mergeCmd];
+    assert.equal((await perform(args, { writes: 'merge', runner })).code, EXIT.OK);
+    assert.equal(calls.length, 1);
+  });
+
+  it('refuses a verdict file that is not a pass for the head, or that is malformed', async () => {
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const base = ['guard-merge', '--record-file', file];
+    const earlier = await cli(...base, '--verdict-file', await verdictFile({ headSha: NEW_SHA }), ...mergeCmd);
+    assert.equal(earlier.code, EXIT.REJECTED);
+    const hold = await cli(...base, '--verdict-file', await verdictFile({ verdict: 'hold', waitingFor: 'a library release' }), ...mergeCmd);
+    assert.equal(hold.code, EXIT.REJECTED);
+    const compound = await cli(...base, '--verdict-file',
+      await verdictFile({ verdict: 'block', findings: [{ id: 'I2/I3', severity: 'BLOCK', evidence: 'x' }] }), ...mergeCmd);
+    assert.equal(compound.code, EXIT.USAGE);
+    assert.match(compound.stderr, /exactly one standard ID/);
+    const both = await cli(...base, '--verdict-file', await verdictFile(), '--verifier-verdict', 'pass', ...mergeCmd);
+    assert.equal(both.code, EXIT.USAGE);
+  });
+
+  it('pushes only to the PR branch: the record names it, and a push to main is refused even with push enabled', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'pushed'; };
+    const file = await triageFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const locator = ['--record-file', file, ...PR];
+    const toBranch = ['--class', 'push', ...locator, '--', 'git', '-C', '/work/tree', 'push', 'origin', 'feature/retry-backoff'];
+    const toMain = ['--class', 'push', ...locator, '--', 'git', '-C', '/work/tree', 'push', 'origin', 'main'];
+    assert.equal((await perform(toBranch, { runner })).code, EXIT.DRY_RUN);
+    assert.equal((await perform(toBranch, { writes: 'push', runner })).code, EXIT.OK);
+    await assert.rejects(perform(toMain, { writes: 'push', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'push', '--', 'git', 'push', 'origin', 'feature/retry-backoff'], { writes: 'push', runner }),
+      /needs the PR record/);
+    assert.equal(calls.length, 1);
+  });
+
+  it('resolves a review thread only with the exact mutation, and only as a review write', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return '{"data":{}}'; };
+    const resolve = ['--', 'gh', 'api', 'graphql', '-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_kwDOabc'];
+    assert.equal((await perform(['--class', 'review', ...resolve], { runner })).code, EXIT.DRY_RUN);
+    assert.equal((await perform(['--class', 'review', ...resolve], { writes: 'review', runner })).code, EXIT.OK);
+    await assert.rejects(perform(['--class', 'review', '--', 'gh', 'api', 'graphql', '-f', 'query=query { viewer { login } }', '-f', 'id=x'],
+      { writes: 'review', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'approval', ...resolve], { writes: 'approval', runner }), WriteShapeError);
+    assert.equal(calls.length, 1);
+  });
+
+  it('refuses a gh command for a gitlab locator and a glab command for a github locator', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'ok'; };
+    const asGitlab = ['--class', 'comment', '--provider', 'gitlab', '--repo', 'example-org/example-app', '--number', '12',
+      '--kind', 'review', '--sha', SHA, '--', 'gh', 'pr', 'comment', '12', '--repo', 'example-org/example-app'];
+    await assert.rejects(perform(asGitlab, { writes: 'comment', runner }), /gitlab pull request is acted on with glab, not gh/);
+    const asGithub = ['--class', 'comment', ...PR, '--kind', 'review', '--sha', SHA,
+      '--', 'glab', 'mr', 'note', '12', '-R', 'example-org/example-app', '-m', 'x'];
+    await assert.rejects(perform(asGithub, { writes: 'comment', runner }), WriteShapeError);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe('#78 ledger command line: open questions and the run summary', () => {
+  useStateDir();
+
+  const run1 = (args, now = NOW) => run(args, { env: { PR_SWARM_STATE_DIR: dir }, now: () => now });
+
+  it('numbers a question once and keeps the number: asking it again returns the same one', async () => {
+    assert.equal((await run1(['question-add', '--key', 'icebox-policy', '--text', 'Is a PR on an icebox issue held?'])).out, 'asked: 1');
+    assert.equal((await run1(['question-add', '--key', 'copilot-trailers', '--text', 'Do Copilot trailers count?'])).out, 'asked: 2');
+    assert.equal((await run1(['question-add', '--key', 'icebox-policy', '--text', 'reworded'])).out, 'already open: 1');
+    assert.equal((await run1(['question-add', '--key', 'third', '--text', 'A third question'])).out, 'asked: 3');
+  });
+
+  it('keeps the numbers across runs, closes an answered question, and never asks it again', async () => {
+    await run1(['question-add', '--key', 'a', '--text', 'First']);
+    await run1(['question-add', '--key', 'b', '--text', 'Second']);
+    await run1(['question-answer', '--number', '1', '--answer', 'yes']);
+    const open = JSON.parse((await run1(['question-list'])).out);
+    assert.deepEqual(open.map((q) => q.number), [2]);
+    assert.equal((await run1(['question-add', '--key', 'a', '--text', 'First'])).out, 'already answered: 1');
+    assert.equal((await run1(['question-add', '--key', 'c', '--text', 'Third'])).out, 'asked: 3', 'numbers are never reused');
+  });
+
+  it('rejects an answer for a question that does not exist and a question with no key or text', async () => {
+    await assert.rejects(run1(['question-answer', '--number', '9', '--answer', 'x']), /no question number 9/);
+    await assert.rejects(run1(['question-add', '--key', ' ', '--text', 'x']), /needs a key/);
+    await assert.rejects(run1(['question-add', '--key', 'k', '--text', '']), /needs its text/);
+  });
+
+  it('writes the run summary to a timestamped file in the state directory and lists every open question', async () => {
+    await run1(['question-add', '--key', 'a', '--text', 'Should drafts be nudged?', '--recommendation', 'yes', '--link', 'https://example.com/pr/1']);
+    await run1(['question-add', '--key', 'b', '--text', 'Hold PRs on icebox issues?']);
+    const input = path.join(dir, 'input.json');
+    await writeFile(input, JSON.stringify({
+      prs: [{ pr: 'example-org/example-app#12', route: 'merge', action: 'squash merge', status: 'proposed', reason: 'gate passes | all checks' }],
+      blocked: [{ pr: 'example-org/example-app#13', reason: 'waiting for a library release' }],
+    }));
+    const { out } = await run1(['summary-write', '--input', input]);
+    assert.match(out, /# PR swarm run summary/);
+    assert.match(out, /\| example-org\/example-app#12 \| merge \| squash merge \| proposed \| gate passes \\\| all checks \|/);
+    assert.match(out, /- example-org\/example-app#13: waiting for a library release/);
+    assert.match(out, /1\. Should drafts be nudged\?\n {3}Recommended: yes\n {3}https:\/\/example\.com\/pr\/1/);
+    assert.match(out, /2\. Hold PRs on icebox issues\?/);
+    const saved = out.split('saved: ')[1].trim();
+    assert.match(saved, /summary-20261208T000000Z\.md$/);
+    assert.equal((await readFile(saved, 'utf8')).includes('## Questions for you'), true);
+  });
+
+  it('lists a question in every later summary until it is answered, with its original number', async () => {
+    await run1(['question-add', '--key', 'a', '--text', 'First']);
+    await run1(['question-add', '--key', 'b', '--text', 'Second']);
+    const input = path.join(dir, 'input.json');
+    await writeFile(input, JSON.stringify({ prs: [], blocked: [] }));
+    const first = (await run1(['summary-write', '--input', input])).out;
+    assert.match(first, /1\. First/);
+    assert.match(first, /2\. Second/);
+    await run1(['question-answer', '--number', '1', '--answer', 'ok']);
+    const later = (await run1(['summary-write', '--input', input], NOW + 24 * 60 * 60 * 1000)).out;
+    assert.doesNotMatch(later, /1\. First/);
+    assert.match(later, /2\. Second/);
+    assert.match(later, /Nothing\.\n/);
+    assert.match(later, /Nothing is blocked\./);
+  });
+
+  it('shows "None." when no question is open', async () => {
+    const input = path.join(dir, 'input.json');
+    await writeFile(input, JSON.stringify({}));
+    assert.match((await run1(['summary-write', '--input', input])).out, /## Questions for you\n\nNone\./);
   });
 });
 

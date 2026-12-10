@@ -2,6 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
+import { parseArgv } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
+import { COMMENT_KINDS } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { AGENTS_DIR, MARKETPLACE, ROOT, SKILL_DIR, readJson } from './helpers.mjs';
 
 const registry = readJson(ROOT, 'static', 'data', 'registry.json');
@@ -145,8 +147,25 @@ describe('#75 the triaging-open-prs skill', () => {
   });
 
   it('documents every route the classifier can return', () => {
-    for (const route of ['merge', 'update-branch', 'update', 'review', 'ping-author', 'nudge-draft', 'escalate-human', 'skip', 'error']) {
+    for (const route of ['merge', 'update-branch', 'update', 'request-changes', 'review', 'ping-author', 'nudge-draft', 'hold',
+      'escalate-human', 'skip', 'error']) {
       assert.ok(skillText.includes(`\`${route}\``), `route ${route} is documented`);
+    }
+  });
+
+  it('documents every flag of triage-prs.mjs and every comment kind the ledger accepts', () => {
+    for (const flag of ['--me', '--me-gitlab', '--stale-days', '--no-gitlab', '--out', '--owner', '--repo', '--gitlab-host',
+      '--gitlab-group', '--report-file', '--report-window-days', '--keep-open-file']) {
+      assert.ok(skillText.includes(`\`${flag}`), `flag ${flag} is documented`);
+    }
+    for (const kind of COMMENT_KINDS) assert.ok(skillText.includes(`\`${kind}\``), `comment kind ${kind} is documented`);
+  });
+
+  it('names only ledger-cli commands that exist, in the skill and in every agent', () => {
+    for (const text of [skillText, ...agentNames.map(agentText)]) {
+      for (const [, command] of text.matchAll(/ledger-cli\.mjs (?:`)?([a-z][a-z-]+)/g)) {
+        assert.doesNotThrow(() => parseArgv([command]), `ledger-cli has no command "${command}"`);
+      }
     }
   });
 
@@ -192,7 +211,7 @@ describe('#75 verifier block and warn rules match standards.md', () => {
       for (let n = Number(from); n <= Number(to); n += 1) assert.ok(byId.has(`${letter}${n}`), `${letter}${n}`);
     }
     for (const id of new Set(verifier.match(/\b[A-Z]\d\b/g) ?? [])) {
-      if (/^[ETICDSQXB]\d$/.test(id)) assert.ok(byId.has(id), `verifier cites missing ${id}`);
+      if (/^[ETICDSQXBR]\d$/.test(id)) assert.ok(byId.has(id), `verifier cites missing ${id}`);
     }
   });
 
@@ -211,6 +230,102 @@ describe('#75 verifier block and warn rules match standards.md', () => {
 
   it('keeps the severity words the agents use in the verdict format', () => {
     const text = read(SKILL_DIR, 'standards.md');
-    for (const verdict of ['pass', 'fix', 'block']) assert.ok(text.includes(`\`${verdict}\``), verdict);
+    for (const verdict of ['pass', 'fix', 'block', 'hold']) assert.ok(text.includes(`\`${verdict}\``), verdict);
+  });
+});
+
+describe('#75 review conversations, approvals, and holds are written into the standards and the agents', () => {
+  const byId = new Map(standardsItems().map((i) => [i.id, i.severity]));
+  const standards = read(SKILL_DIR, 'standards.md');
+
+  it('requires every Copilot or developer conversation to be resolved, and says it belongs in the handbook', () => {
+    assert.match(byId.get('R1'), /^BLOCK/);
+    assert.match(byId.get('R2'), /^WARN/);
+    assert.match(byId.get('R3'), /^BLOCK/);
+    assert.match(standards, /by an update that addresses it, or by a rationale posted on the thread, followed by resolving the thread/);
+    assert.match(standards, /belongs in the handbook's git-and-pr guidance/);
+  });
+
+  it('blocks a PR on an icebox issue and an outside contributor\'s PR without tests', () => {
+    assert.match(byId.get('I7'), /^BLOCK/);
+    assert.match(byId.get('E7'), /^BLOCK/);
+  });
+
+  it('does not count Copilot\'s Co-authored-by trailer as a C6 violation, in the standard and in the verifier', () => {
+    assert.match(standards, /Copilot's coding agent adds to its own commits is accurate authorship and is not a violation/);
+    assert.match(agentText('pr-verifier'), /Copilot's coding agent is not a C6 violation/);
+  });
+
+  it('describes the verdict record with the head commit, warnings, passed checks, one ID per finding, and hold', () => {
+    for (const field of ['"headSha"', '"warnings"', '"passed"', '"waitingFor"']) assert.ok(standards.includes(field), field);
+    assert.match(standards, /exactly one standard ID/);
+    assert.match(standards, /A `block` verdict always wins over a reviewer's `minor-fixes`/);
+  });
+
+  it('lets the verifier read SonarCloud\'s public API, read-only', () => {
+    const verifier = agentText('pr-verifier');
+    assert.match(frontmatter(verifier).tools, /\bWebFetch\b/);
+    assert.match(verifier, /GET requests only, send no credentials/);
+    for (const other of agentNames.filter((n) => n !== 'pr-verifier')) {
+      assert.doesNotMatch(frontmatter(agentText(other)).tools ?? '', /WebFetch/, `${other} does not need the web`);
+    }
+  });
+
+  it('makes the reviewer approve only when certain, and otherwise say it waits for a human', () => {
+    const review = agentText('pr-review');
+    assert.match(review, /when you are certain/);
+    assert.match(review, /no unresolved conversation, every check is green, and no linked issue is `icebox`/);
+    assert.match(review, /perform --class comment --kind approval-pending --sha "\$HEAD_SHA"/);
+    assert.match(review, /would approve but will wait for a human approval to be sure/);
+    assert.match(review, /still BLOCKED after your approval, report what is missing and stop/);
+    assert.match(review, /Never approve a PR that has an unresolved review conversation/);
+  });
+
+  it('routes an approved but BLOCKED PR with a requested review to the reviewer', () => {
+    const skill = read(SKILL_DIR, 'SKILL.md');
+    assert.match(skill, /approved but BLOCKED on a required review that is still requested/);
+    assert.match(agentText('pr-triage'), /approved PR that is BLOCKED on a required review/);
+  });
+
+  it('has the updater resolve every thread, leave the stuck ones open, and never write an outside contributor\'s tests', () => {
+    const update = agentText('pr-update');
+    assert.match(update, /Attempt to resolve every thread, including those from human developers/);
+    assert.match(update, /leave that thread open and report it as a numbered question/);
+    assert.match(update, /Never write tests for an outside contributor's PR/);
+    assert.doesNotMatch(update, /Do not resolve a thread the reviewer must close/);
+  });
+
+  it('gives every push and merge example the record file and the PR locator', () => {
+    for (const [name, pattern] of [['pr-update', /perform --class push[^\n]*/], ['pr-triage', /perform --class merge[^\n]*/], ['pr-review', /perform --class merge[^\n]*/]]) {
+      const example = agentText(name).match(pattern)?.[0];
+      assert.ok(example, `${name} has a ${pattern.source.slice(0, 22)} example`);
+      assert.match(example, /--record-file "\$OUT_FILE" --provider github --repo "\$REPO" --number "\$PR_NUMBER"/, `${name}: ${example.slice(0, 80)}`);
+    }
+  });
+
+  it('has the orchestrator hold icebox PRs, ask for Request changes on open conversations, and end with the manager\'s summary', () => {
+    const triage = agentText('pr-triage');
+    assert.match(triage, /`request-changes`: the PR has unresolved review conversations/);
+    assert.match(triage, /perform --class comment --kind icebox-notice --sha "\$HEAD_SHA"/);
+    assert.match(triage, /--kind hold-notice/);
+    assert.match(triage, /dispatch `pr-team-manager` to write the run summary/);
+  });
+
+  it('has the manager reconcile a verifier block over minor fixes and write the summary with stable question numbers', () => {
+    const manager = agentText('pr-team-manager');
+    assert.match(manager, /a verifier `block` always wins over the reviewer's `minor-fixes`/);
+    assert.match(manager, /ledger-cli\.mjs question-add --key/);
+    assert.match(manager, /ledger-cli\.mjs question-answer --number/);
+    assert.match(manager, /ledger-cli\.mjs summary-write --input/);
+    assert.match(manager, /lists every question still waiting for the user, not only the new ones/);
+    assert.match(frontmatter(manager).tools, /\bWrite\b/, 'the manager writes the summary input file');
+  });
+
+  it('documents the held PRs, the outside-contributor rule, the keep-open list, and the run summary in the skill', () => {
+    const skill = read(SKILL_DIR, 'SKILL.md');
+    for (const phrase of ['## Held PRs', '## Outside contributors', '## Review conversations', '## Run summary and open questions',
+      'icebox-notice', 'hold-notice', 'approval-pending', 'plus 30 more days', 'open-questions.json', 'summary-<UTC timestamp>.md']) {
+      assert.ok(skill.includes(phrase), phrase);
+    }
   });
 });

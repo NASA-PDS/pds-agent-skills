@@ -10,12 +10,21 @@
 //   node ledger-cli.mjs record-run     ... --sha <commit> --route <route>
 //   node ledger-cli.mjs record-review  ... --sha <commit>   (a review of that commit is complete)
 //   node ledger-cli.mjs round-trip     ...
-//   node ledger-cli.mjs guard-merge    --record-file <triage record json> --verifier-verdict <pass|fix|block>
-//                                      --verifier-head <commit the verdict covers> -- gh pr merge <n> --repo <r> --squash
-//   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verifier-verdict <v> --verifier-head <sha>]
+//   node ledger-cli.mjs guard-merge    --record-file <triage record json> --verdict-file <verifier verdict json>
+//                                      -- gh pr merge <n> --repo <r> --squash
+//                                      (or --verifier-verdict <pass|fix|block|hold> --verifier-head <commit> in place of --verdict-file)
+//   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verdict-file <json>]
 //                                      [--provider github --repo owner/name --number 12 --kind <kind> --sha <commit>]
 //                                      [--activity-at <ISO time>]   (required with --kind stale-nudge)
 //                                      -- <gh|glab|git command>
+//   node ledger-cli.mjs question-add    --key <stable key> --text <question> [--recommendation <text>] [--link <url>]
+//   node ledger-cli.mjs question-answer --number <n> --answer <text>
+//   node ledger-cli.mjs question-list
+//   node ledger-cli.mjs summary-write   --input <json: {prs: [...], blocked: [...]}>   (prints and saves the run summary)
+//
+// --record-file is one triage record, or the triage output file (`triage-prs.mjs --out`): then the PR's record is
+// picked with --provider, --repo, and --number. A push (`--class push`) needs it too, so the push target can be
+// checked against the PR's own branch.
 //
 // `perform` is the only way the swarm writes. It runs the command only when its write class is listed in
 // $PR_SWARM_WRITES (comma separated: comment, update-branch, push, review, approval, merge). With the variable
@@ -36,8 +45,9 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  createWriteGate, guardMerge, postComment, stateDir,
+  createWriteGate, guardMerge, postComment, stateDir, validateVerdict,
 } from './ledger.mjs';
+import { OpenQuestions, QuestionError, writeSummary } from './open-questions.mjs';
 import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
 
 export class CliUsageError extends Error {}
@@ -47,7 +57,7 @@ export const EXIT = { OK: 0, NO: 10, REJECTED: 11, DRY_RUN: 12, COMMAND_FAILED: 
 
 const COMMANDS = [
   'show', 'should-post', 'should-nudge', 'record-comment', 'record-run', 'record-review', 'round-trip',
-  'guard-merge', 'perform',
+  'guard-merge', 'perform', 'question-add', 'question-answer', 'question-list', 'summary-write',
 ];
 const ALLOWED_EXECUTABLES = new Set(['gh', 'glab', 'git']);
 const execFileAsync = promisify(execFile);
@@ -108,23 +118,46 @@ function prLocator(options) {
   return { provider: options.provider, repo: options.repo, number };
 }
 
-/** Read the triage record for a PR and attach the verifier's verdict for its current head. */
-async function readRecord(options) {
-  need(options, 'record-file');
-  let record;
+async function readJsonFile(file, what) {
   try {
-    record = JSON.parse(await readFile(options['record-file'], 'utf8'));
+    return JSON.parse(await readFile(file, 'utf8'));
   } catch (err) {
-    if (err.code === 'ENOENT' || err instanceof SyntaxError) {
-      throw new CliUsageError(`Cannot read a triage record from ${options['record-file']}`);
-    }
+    if (err.code === 'ENOENT' || err instanceof SyntaxError) throw new CliUsageError(`Cannot read ${what} from ${file}`);
     throw err;
   }
+}
+
+/**
+ * One PR's triage record. The file is either a single record, or the triage output file (a wrapper with a
+ * `records` list), from which the record of the PR named by --provider, --repo, and --number is picked.
+ */
+function selectRecord(parsed, options) {
+  if (!Array.isArray(parsed.records)) return parsed;
+  const locator = prLocator(options);
+  const found = parsed.records.find((r) => r.provider === locator.provider && r.repo === locator.repo && r.number === locator.number);
+  if (!found) throw new CliUsageError(`The triage file has no record for ${locator.repo}#${locator.number}`);
+  return found;
+}
+
+/** The verifier's verdict and the commit it covers, from a verdict file or from the two flags. */
+async function readVerdict(options) {
+  const flags = options['verifier-verdict'] !== undefined || options['verifier-head'] !== undefined;
+  if (options['verdict-file'] !== undefined) {
+    if (flags) throw new CliUsageError('Give --verdict-file, or --verifier-verdict with --verifier-head, not both');
+    const { verdict, headSha } = validateVerdict(await readJsonFile(options['verdict-file'], 'a verifier verdict'));
+    return { verifierVerdict: verdict, verifierHead: headSha };
+  }
   return {
-    ...record,
     ...(options['verifier-verdict'] === undefined ? {} : { verifierVerdict: options['verifier-verdict'] }),
     ...(options['verifier-head'] === undefined ? {} : { verifierHead: options['verifier-head'] }),
   };
+}
+
+/** Read the triage record for a PR and attach the verifier's verdict for its current head. */
+async function readRecord(options) {
+  need(options, 'record-file');
+  const record = selectRecord(await readJsonFile(options['record-file'], 'a triage record'), options);
+  return { ...record, ...(await readVerdict(options)) };
 }
 
 /** Change and save the ledger under the per-PR lock, re-reading it first so no other run's change is lost. */
@@ -170,13 +203,19 @@ async function performWrite(options, tail, { env, now, runner, refresh }) {
     const fresh = enabled.includes('merge') ? await refresh(given, now()) : given;
     record = { ...fresh, verifierVerdict: given.verifierVerdict, verifierHead: given.verifierHead };
   }
+  // A push is checked against the PR's own branch, so it needs the PR's record. Without one the gate rejects the
+  // push (after the shape checks), so a forceful or mistargeted push is refused with the reason it was refused for.
+  if (writeClass === 'push' && options['record-file'] !== undefined) record = await readRecord(options);
 
   if (options.kind === undefined) {
     if (writeClass === 'comment') {
       throw new CliUsageError('A comment needs --kind and --sha so it is recorded in the ledger');
     }
-    // A locator is optional here, but when it is given the command must act on the PR it names.
-    if (options.repo !== undefined || options.number !== undefined) assertTargetMatches(invocation, prLocator(options), { gitlabHost });
+    // A locator is optional here, but when it is given the command must act on the PR it names. A `git` command
+    // names no PR; there the locator only picks the record.
+    if (invocation.command !== 'git' && (options.repo !== undefined || options.number !== undefined)) {
+      assertTargetMatches(invocation, prLocator(options), { gitlabHost });
+    }
     return describeOutcome(await gate.perform(writeClass, invocation, record), writeClass, invocation);
   }
   need(options, 'sha');
@@ -190,6 +229,39 @@ async function performWrite(options, tail, { env, now, runner, refresh }) {
     activityAt: options['activity-at'], completedAt: now,
   });
   return describeOutcome(outcome, writeClass, invocation);
+}
+
+/** The open questions for the user, and the run summary that lists them. These write only local state files. */
+async function runQuestionCommand(command, options, { env, now }) {
+  const dir = stateDir(env);
+  const questions = await OpenQuestions.load(dir);
+  switch (command) {
+    case 'question-add': {
+      need(options, 'key', 'text');
+      const { question, created } = questions.add({
+        key: options.key, text: options.text, recommendation: options.recommendation ?? '',
+        links: options.link === undefined ? [] : [options.link],
+      }, now());
+      if (created) await questions.save();
+      let state = 'asked';
+      if (!created) state = question.status === 'open' ? 'already open' : 'already answered';
+      return { code: EXIT.OK, out: `${state}: ${question.number}` };
+    }
+    case 'question-answer': {
+      need(options, 'number', 'answer');
+      questions.answer(Number(options.number), options.answer, now());
+      await questions.save();
+      return { code: EXIT.OK, out: `answered: ${options.number}` };
+    }
+    case 'question-list':
+      return { code: EXIT.OK, out: JSON.stringify(questions.open(), null, 2) };
+    default: {
+      need(options, 'input');
+      const input = await readJsonFile(options.input, 'the run summary input');
+      const { file, text } = await writeSummary(dir, { prs: input.prs, blocked: input.blocked, questions: questions.open() }, now());
+      return { code: EXIT.OK, out: `${text}\nsaved: ${file}` };
+    }
+  }
 }
 
 /**
@@ -210,6 +282,10 @@ export async function run(argv, {
   }
 
   if (command === 'perform') return performWrite(options, tail, { env, now, runner, refresh });
+
+  if (['question-add', 'question-answer', 'question-list', 'summary-write'].includes(command)) {
+    return runQuestionCommand(command, options, { env, now });
+  }
 
   const ledger = await Ledger.load({ dir: stateDir(env), ...prLocator(options) });
 
@@ -270,7 +346,8 @@ async function main() {
       console.error(err.message);
       process.exit(EXIT.COMMAND_FAILED);
     }
-    if (err instanceof CliUsageError || err instanceof LedgerError || err instanceof UnknownWriteClassError) {
+    if (err instanceof CliUsageError || err instanceof LedgerError || err instanceof UnknownWriteClassError
+      || err instanceof QuestionError) {
       console.error(err.message);
       process.exit(EXIT.USAGE);
     }

@@ -24,6 +24,8 @@
       { "__typename": "CheckRun", "name": "secret-detection", "status": "COMPLETED", "conclusion": "SUCCESS" }
     ],
     "closingIssuesReferences": [{ "number": 7 }],
+    "authorAssociation": "MEMBER",
+    "reviewRequests": [],
     "createdAt": "2026-11-28T09:00:00Z",
     "updatedAt": "2026-12-02T09:00:00Z"
   },
@@ -32,6 +34,11 @@
     "approvedBlocked": { "mergeStateStatus": "BLOCKED" },
     "approvedUnknown": { "mergeStateStatus": "UNKNOWN" },
     "approvedUnstable": { "mergeStateStatus": "UNSTABLE" },
+    "approvedBlockedReviewRequested": {
+      "mergeStateStatus": "BLOCKED",
+      "reviewRequests": [{ "__typename": "Team", "slug": "example-committers" }, { "__typename": "User", "login": "dana-owner" }]
+    },
+    "outsideContributor": { "authorAssociation": "CONTRIBUTOR", "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "latestReviews": [] },
     "approvedChecksPending": {
       "statusCheckRollup": [
         { "__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": null }

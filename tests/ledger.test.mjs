@@ -1,12 +1,13 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, mkdir, readFile, utimes } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, mkdir, readFile, utimes, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
-  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WRITE_CLASSES, WriteShapeError,
-  assertCommandMatchesClass, assertTargetMatches, createWriteGate, guardMerge, ledgerPath, postComment, stateDir,
+  Ledger, LedgerError, MergeGuardError, RESOLVE_THREAD_QUERY, UnknownWriteClassError, WRITE_CLASSES, WriteShapeError,
+  assertCommandMatchesClass, assertPushTarget, assertTargetMatches, createWriteGate, guardMerge, ledgerPath, postComment,
+  reclaimStaleLock, stateDir, validateVerdict,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { NOW, OPTIONS, githubRecord, gitlabRecord } from './helpers.mjs';
 
@@ -56,8 +57,16 @@ describe('#78 ledger file', () => {
     assert.equal(stateDir({ HOME: '/home/u' }), path.join('/home/u', '.pr-swarm'));
   });
 
-  it('stores one file per PR at <provider>/<owner>__<repo>/<number>.json', () => {
-    assert.equal(ledgerPath('/s', 'github', REPO, 12), path.join('/s', 'github', 'example-org__example-app', '12.json'));
+  it('stores one file per PR at <provider>/<url-encoded owner/repo>/<number>.json', () => {
+    assert.equal(ledgerPath('/s', 'github', REPO, 12), path.join('/s', 'github', 'example-org%2Fexample-app', '12.json'));
+  });
+
+  it('gives two repositories that differ only in where an underscore pair sits two different ledgers', () => {
+    // Replacing "/" with "__" would map both of these to the same directory.
+    const a = ledgerPath('/s', 'github', 'a/b__c', 1);
+    const b = ledgerPath('/s', 'github', 'a__b/c', 1);
+    assert.notEqual(a, b);
+    assert.equal(path.dirname(path.dirname(a)), path.dirname(path.dirname(b)), 'both stay inside the provider directory');
   });
 
   it('rejects a provider, repository, or number that could escape the state directory', () => {
@@ -450,5 +459,232 @@ describe('#78 each write class runs only its own commands', () => {
     assert.throws(() => run('comment', 'glab', 'mr', 'merge', '5'), WriteShapeError);
     assert.throws(() => run('approval', 'gh', 'pr', 'merge', '12', '--repo', REPO, '--squash'), WriteShapeError);
     assert.doesNotThrow(() => run('merge', 'gh', 'pr', 'merge', '12', '--repo', REPO, '--squash'));
+  });
+});
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('#78 the per-PR lock is never taken from a live run', () => {
+  useStateDir();
+  const lockPath = () => `${ledgerPath(dir, 'github', REPO, 12)}.lock`;
+  const makeStale = async (file) => {
+    const longAgo = new Date(Date.now() - 60 * 60 * 1000);
+    await utimes(file, longAgo, longAgo);
+    return (await stat(file)).mtimeMs;
+  };
+
+  beforeEach(async () => { await mkdir(path.dirname(lockPath()), { recursive: true }); });
+
+  it('removes the lock it saw go stale and takes it, leaving no guard file behind', async () => {
+    await writeFile(lockPath(), 'crashed');
+    const seen = await makeStale(lockPath());
+    assert.equal(await reclaimStaleLock(lockPath(), seen, 'mine'), true);
+    assert.equal(await readFile(lockPath(), 'utf8'), 'mine');
+    await assert.rejects(readFile(`${lockPath()}.reclaim`), { code: 'ENOENT' });
+  });
+
+  it('leaves a lock alone when another run replaced it after the stale check', async () => {
+    await writeFile(lockPath(), 'crashed');
+    const seen = await makeStale(lockPath());
+    // Another run reclaimed it and now holds a live lock: same path, new file, new modification time.
+    await rm(lockPath());
+    await writeFile(lockPath(), 'live');
+    assert.equal(await reclaimStaleLock(lockPath(), seen, 'mine'), false);
+    assert.equal(await readFile(lockPath(), 'utf8'), 'live', 'the live lock is untouched');
+  });
+
+  it('leaves a lock alone while it is fresh, even when its modification time is the one that was seen', async () => {
+    await writeFile(lockPath(), 'live');
+    const seen = (await stat(lockPath())).mtimeMs;
+    assert.equal(await reclaimStaleLock(lockPath(), seen, 'mine'), false);
+    assert.equal(await readFile(lockPath(), 'utf8'), 'live');
+  });
+
+  it('waits when another run is reclaiming, and clears a guard left by a crashed run', async () => {
+    await writeFile(lockPath(), 'crashed');
+    const seen = await makeStale(lockPath());
+    await writeFile(`${lockPath()}.reclaim`, 'other');
+    assert.equal(await reclaimStaleLock(lockPath(), seen, 'mine'), false, 'a fresh guard means someone is reclaiming');
+    assert.equal(await readFile(lockPath(), 'utf8'), 'crashed', 'the lock was not touched meanwhile');
+    await makeStale(`${lockPath()}.reclaim`);
+    assert.equal(await reclaimStaleLock(lockPath(), seen, 'mine'), false, 'the stale guard is removed, the lock is taken next time');
+    assert.equal(await reclaimStaleLock(lockPath(), seen, 'mine'), true);
+  });
+
+  it('keeps runs apart: with a stale lock lying around, no two runs are inside the lock at once', async () => {
+    await writeFile(lockPath(), 'crashed');
+    await makeStale(lockPath());
+    let inside = 0;
+    let mostAtOnce = 0;
+    let finished = 0;
+    const run = async () => {
+      const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+      await ledger.withLock(async () => {
+        inside += 1;
+        mostAtOnce = Math.max(mostAtOnce, inside);
+        await sleep(15);
+        inside -= 1;
+        finished += 1;
+      });
+    };
+    await Promise.all(Array.from({ length: 6 }, run));
+    assert.equal(mostAtOnce, 1);
+    assert.equal(finished, 6);
+    await assert.rejects(readFile(lockPath()), { code: 'ENOENT' });
+  });
+
+  it('removes only a lock that still carries its own token', async () => {
+    const ledger = await Ledger.load({ dir, provider: 'github', repo: REPO, number: 12 });
+    const lock = await ledger.acquireLock(Date.now() + 1000);
+    await writeFile(lock.lockFile, 'another-run'); // the lock was taken over while this run was slow
+    await ledger.releaseLock(lock);
+    assert.equal(await readFile(lockPath(), 'utf8'), 'another-run', 'a lock owned by another run is not removed');
+    await writeFile(lock.lockFile, lock.token);
+    await ledger.releaseLock(lock);
+    await assert.rejects(readFile(lockPath()), { code: 'ENOENT' });
+  });
+});
+
+describe('#78 a push goes only to the PR branch', () => {
+  const record = { headRef: 'feature/retry-backoff' };
+  const push = (...argv) => assertPushTarget({ command: 'git', args: argv }, record);
+
+  it('accepts the PR branch, spelled the ways git allows', () => {
+    assert.doesNotThrow(() => push('push', 'origin', 'feature/retry-backoff'));
+    assert.doesNotThrow(() => push('push', '-u', 'origin', 'feature/retry-backoff'));
+    assert.doesNotThrow(() => push('push', 'origin', 'HEAD:feature/retry-backoff'));
+    assert.doesNotThrow(() => push('-C', '/work/tree', 'push', 'origin', 'HEAD:refs/heads/feature/retry-backoff'));
+  });
+
+  it('rejects a push to any other branch, including a protected one', () => {
+    for (const argv of [
+      ['push', 'origin', 'main'], ['push', 'origin', 'HEAD:main'], ['push', 'origin', 'develop'],
+      ['push', 'origin', 'feature/other'], ['push', 'origin', 'HEAD'], ['-C', '/w', 'push', 'origin', 'main'],
+    ]) {
+      assert.throws(() => push(...argv), WriteShapeError, argv.join(' '));
+    }
+  });
+
+  it('rejects a push to a remote other than origin, with no branch, or with several', () => {
+    for (const argv of [
+      ['push', 'upstream', 'feature/retry-backoff'], ['push', 'origin'], ['push'], ['push', 'origin', 'a', 'b'],
+    ]) {
+      assert.throws(() => push(...argv), WriteShapeError, argv.join(' '));
+    }
+  });
+
+  it('rejects any push when the PR branch is itself a protected branch, and when there is no record', () => {
+    assert.throws(() => assertPushTarget({ command: 'git', args: ['push', 'origin', 'main'] }, { headRef: 'main' }), /protected branch/);
+    assert.throws(() => assertPushTarget({ command: 'git', args: ['push', 'origin', 'x'] }, { headRef: 'release/1.0' }), /protected branch/);
+    assert.throws(() => assertPushTarget({ command: 'git', args: ['push', 'origin', 'x'] }, {}), /needs the PR record/);
+  });
+
+  it('leaves commands that are not a push to the class check', () => {
+    assert.doesNotThrow(() => assertPushTarget({ command: 'git', args: ['status'] }, {}));
+  });
+
+  it('is enforced by the gate, in a dry run too, so a mistaken push is caught before anyone enables the class', async () => {
+    const runner = mockRunner();
+    const gate = createWriteGate({ enabled: [], runner });
+    const rec = mergeRecord();
+    await assert.rejects(gate.perform('push', { command: 'git', args: ['push', 'origin', 'main'] }, rec), WriteShapeError);
+    const outcome = await gate.perform('push', { command: 'git', args: ['push', 'origin', rec.headRef] }, rec);
+    assert.equal(outcome.dryRun, true);
+    const live = createWriteGate({ enabled: ['push'], runner });
+    await assert.rejects(live.perform('push', { command: 'git', args: ['push', 'origin', 'main'] }, rec), WriteShapeError);
+    assert.equal(runner.calls.length, 0);
+  });
+});
+
+describe('#78 a command runs only for the provider the locator names', () => {
+  const target = (command, args, provider) => assertTargetMatches({ command, args }, { provider, repo: REPO, number: 12 });
+
+  it('binds gh to github and glab to gitlab', () => {
+    assert.doesNotThrow(() => target('gh', ['pr', 'comment', '12', '--repo', REPO], 'github'));
+    assert.doesNotThrow(() => target('glab', ['mr', 'note', '12', '-R', REPO, '-m', 'x'], 'gitlab'));
+    assert.throws(() => target('gh', ['pr', 'comment', '12', '--repo', REPO], 'gitlab'), /gitlab pull request is acted on with glab, not gh/);
+    assert.throws(() => target('glab', ['mr', 'note', '12', '-R', REPO, '-m', 'x'], 'github'), WriteShapeError);
+  });
+
+  it('keeps the old behaviour when a locator names no provider', () => {
+    assert.doesNotThrow(() => assertTargetMatches({ command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO] }, { repo: REPO, number: 12 }));
+  });
+});
+
+describe('#78 resolving a review thread is the only GraphQL call', () => {
+  const graphql = (...extra) => assertCommandMatchesClass('review', { command: 'gh', args: ['api', 'graphql', ...extra] });
+
+  it('allows the resolve-thread mutation with a thread id', () => {
+    assert.doesNotThrow(() => graphql('-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_kwDOabc123'));
+  });
+
+  it('rejects any other query or mutation, a missing id, and a second query', () => {
+    assert.throws(() => graphql('-f', 'query=mutation { deleteIssue(input: {issueId: "x"}) { clientMutationId } }', '-f', 'id=PRRT_x'), WriteShapeError);
+    assert.throws(() => graphql('-f', `query=${RESOLVE_THREAD_QUERY}`), WriteShapeError, 'no thread id');
+    assert.throws(() => graphql('-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'query=query { viewer { login } }', '-f', 'id=PRRT_x'), WriteShapeError);
+    assert.throws(() => graphql('-f', 'id=PRRT_x'), WriteShapeError, 'no query');
+  });
+
+  it('is not a way to merge, approve, or push: it runs only as the review class', () => {
+    const args = ['api', 'graphql', '-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_x'];
+    for (const writeClass of ['comment', 'approval', 'merge', 'push', 'update-branch']) {
+      assert.throws(() => assertCommandMatchesClass(writeClass, { command: 'gh', args }), WriteShapeError, writeClass);
+    }
+  });
+});
+
+describe('#78 the verifier verdict record', () => {
+  const finding = (id, severity) => ({ id, severity, evidence: 'seen at a link', fixable: false });
+  const verdict = (extra = {}) => ({
+    pr: 'example-org/example-app#12', standardsVersion: '0.2.0', verdict: 'pass', headSha: SHA, findings: [], ...extra,
+  });
+
+  it('accepts a record with the head commit, warnings, and passed checks, and returns what the gate needs', () => {
+    const result = validateVerdict(verdict({ warnings: [{ id: 'T4', evidence: 'no AI box' }], passed: ['I1', 'S1'] }));
+    assert.deepEqual(result, { verdict: 'pass', headSha: SHA });
+  });
+
+  it('requires the head commit the verdict covers', () => {
+    assert.throws(() => validateVerdict(verdict({ headSha: undefined })), /headSha/);
+    assert.throws(() => validateVerdict(verdict({ headSha: '' })), /headSha/);
+  });
+
+  it('requires one standard ID per finding, so a combined finding is listed as separate findings', () => {
+    for (const id of ['I2/I3', 'E1 to E6', 'E1,E2', 'e1', '', undefined]) {
+      assert.throws(() => validateVerdict(verdict({ verdict: 'block', findings: [finding(id, 'BLOCK')] })), /exactly one standard ID/, String(id));
+    }
+    assert.throws(() => validateVerdict(verdict({ warnings: [{ id: 'D1/D5', evidence: 'x' }] })), /exactly one standard ID/);
+  });
+
+  it('keeps the verdict consistent with its findings', () => {
+    assert.throws(() => validateVerdict(verdict({ findings: [finding('E1', 'BLOCK')] })), /pass verdict cannot carry/);
+    assert.throws(() => validateVerdict(verdict({ findings: [finding('T3', 'FIX')] })), /pass verdict cannot carry/);
+    assert.throws(() => validateVerdict(verdict({ verdict: 'block', findings: [finding('T3', 'FIX')] })), /at least one BLOCK/);
+    assert.throws(() => validateVerdict(verdict({ verdict: 'fix', findings: [finding('E1', 'BLOCK'), finding('T3', 'FIX')] })), /fix verdict/);
+    assert.throws(() => validateVerdict(verdict({ verdict: 'maybe' })), /one of pass, fix, block, hold/);
+    assert.throws(() => validateVerdict(verdict({ findings: [finding('E1', 'SEVERE')] })), /unknown severity/);
+  });
+
+  it('accepts a hold only with what the PR is waiting for', () => {
+    assert.throws(() => validateVerdict(verdict({ verdict: 'hold' })), /waitingFor/);
+    assert.throws(() => validateVerdict(verdict({ verdict: 'hold', waitingFor: '  ' })), /waitingFor/);
+    assert.deepEqual(validateVerdict(verdict({ verdict: 'hold', waitingFor: 'a release of the parser library with the fix' })),
+      { verdict: 'hold', headSha: SHA });
+  });
+
+  it('never lets a hold, block, or fix verdict reach a merge', () => {
+    for (const v of ['hold', 'block', 'fix']) {
+      assert.throws(() => guardMerge(mergeCommand, { ...mergeRecord(), verifierVerdict: v }), MergeGuardError, v);
+    }
+  });
+
+  it('records the new comment kinds the swarm posts for a held PR and for an approval it is unsure of', async () => {
+    const ledger = await Ledger.load({ dir: await mkdtemp(path.join(tmpdir(), 'pr-swarm-kinds-')), provider: 'github', repo: REPO, number: 12 });
+    for (const kind of ['icebox-notice', 'hold-notice', 'approval-pending']) {
+      assert.equal(ledger.shouldPost(kind, SHA), true);
+      ledger.recordComment({ kind, sha: SHA, url: null, postedAt: new Date(NOW).toISOString() });
+      assert.equal(ledger.shouldPost(kind, SHA), false, `${kind} is posted once per commit`);
+    }
+    assert.throws(() => ledger.recordComment({ kind: 'made-up', sha: SHA }), LedgerError);
   });
 });

@@ -9,7 +9,9 @@
 //   The GitLab host defaults to the PR_SWARM_GITLAB_HOST environment variable.
 //        [--stale-days 14] [--out triage.json]
 //
-// Routes: merge | update-branch | update | review | ping-author | nudge-draft
+//        [--keep-open-file <file>]   (default: keep-open.json in $PR_SWARM_STATE_DIR; absent means empty)
+//
+// Routes: merge | update-branch | update | request-changes | review | ping-author | nudge-draft | hold
 //         | escalate-human | skip | error
 //
 // Merge gate (all must hold): approved, approval newer than the last commit,
@@ -20,6 +22,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeFile, readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filterByRecentReport } from './nudge-window.mjs';
 
@@ -50,12 +54,46 @@ export function isInfraRepo(repo) {
 }
 const CONCURRENCY = 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// A draft on the keep-open list is nudged only this many days after the normal stale threshold.
+export const KEEP_OPEN_EXTRA_DAYS = 30;
 
 // Flags that take one value, mapped to the option they set.
 const TEXT_FLAGS = {
   '--me': 'me', '--me-gitlab': 'meGitlab', '--owner': 'owner', '--out': 'out',
   '--gitlab-host': 'gitlabHost', '--gitlab-group': 'gitlabGroup', '--report-file': 'reportFile',
+  '--keep-open-file': 'keepOpenFile',
 };
+
+/** The default keep-open list: `keep-open.json` in the swarm's state directory. */
+function defaultKeepOpenFile(env) {
+  return path.join(env.PR_SWARM_STATE_DIR ?? path.join(env.HOME ?? homedir(), '.pr-swarm'), 'keep-open.json');
+}
+
+/**
+ * Read the keep-open list: a JSON array of "owner/repo#number" for drafts the user wants left open for now.
+ * An absent file means an empty list; a file that is not a list of such strings is an error.
+ * @returns {Promise<Set<string>>} lower-case locators
+ */
+export async function loadKeepOpen(file) {
+  let text;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return new Set();
+    throw err;
+  }
+  let list;
+  try {
+    list = JSON.parse(text);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    throw new TriageArgumentError(`--keep-open-file is not valid JSON: ${file}`);
+  }
+  if (!Array.isArray(list) || list.some((e) => typeof e !== 'string' || !/^[^/\s]+\/[^#\s]+#\d+$/.test(e))) {
+    throw new TriageArgumentError(`--keep-open-file must be a JSON array of "owner/repo#number": ${file}`);
+  }
+  return new Set(list.map((e) => e.toLowerCase()));
+}
 const NUMBER_FLAGS = { '--stale-days': 'staleDays', '--report-window-days': 'reportWindowDays' };
 
 function isPositiveNumber(value) {
@@ -80,7 +118,7 @@ export function parseArgs(argv, env = process.env) {
   const args = {
     owner: 'NASA-PDS', repos: [], me: null, meGitlab: null, out: null, staleDays: 14,
     gitlab: true, gitlabHost: env.PR_SWARM_GITLAB_HOST ?? null, gitlabGroup: 'nasa-pds',
-    reportFile: null, reportWindowDays: 7,
+    reportFile: null, reportWindowDays: 7, keepOpenFile: defaultKeepOpenFile(env),
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -174,42 +212,79 @@ async function verifiedBaseMergesFor(repo, pr) {
 }
 
 const THREADS_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name)'
-  + '{pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}';
+  + '{pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} '
+  + 'nodes{id isResolved comments(first:1){nodes{author{login}}}}}}}}';
 
 /** How many of these review threads are not resolved. */
 export function countUnresolvedThreads(threads = []) {
   return threads.filter((t) => !t.isResolved).length;
 }
 
-/** Count the unresolved review threads of a GitHub PR, reading every page. */
+/** The distinct logins that opened the unresolved threads, in the order first seen. */
+export function unresolvedThreadAuthors(threads = []) {
+  const logins = threads.filter((t) => !t.isResolved).map((t) => t.comments?.nodes?.[0]?.author?.login).filter(Boolean);
+  return [...new Set(logins)];
+}
+
+/** The unresolved review threads of a GitHub PR, reading every page: how many, who opened them, and their ids. */
 async function fetchUnresolvedThreads(repo, number) {
   const [owner, name] = repo.split('/');
-  let unresolved = 0;
+  const open = [];
   let after = null;
   do {
     const args = ['api', 'graphql', '-f', `query=${THREADS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
       '-F', `number=${number}`, ...(after ? ['-f', `after=${after}`] : [])];
     const { pageInfo, nodes } = (await cli('gh', args)).data.repository.pullRequest.reviewThreads;
-    unresolved += countUnresolvedThreads(nodes);
+    open.push(...nodes.filter((t) => !t.isResolved));
     after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
   } while (after);
-  return unresolved;
+  return { count: open.length, authors: unresolvedThreadAuthors(open), threadIds: open.map((t) => t.id) };
+}
+
+/** The label names of an issue, or an empty list when it cannot be read (a private or deleted issue). */
+async function fetchIssueLabels(issueRepo, issueNumber) {
+  try {
+    const issue = await cli('gh', ['api', `repos/${issueRepo}/issues/${issueNumber}`]);
+    return (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l.name));
+  } catch (err) {
+    if (!(err instanceof CliCommandError)) throw err;
+    return [];
+  }
+}
+
+/** The repository of a closing issue reference; a reference without one is in the PR's own repository. */
+function issueRepoOf(ref, prRepo) {
+  const r = ref.repository;
+  if (r?.nameWithOwner) return r.nameWithOwner;
+  return r?.owner?.login && r?.name ? `${r.owner.login}/${r.name}` : prRepo;
+}
+
+/** The linked issues that carry the `icebox` label, as "owner/repo#number". */
+async function fetchIceboxIssues(prRepo, closingRefs = []) {
+  const found = await Promise.all(closingRefs.map(async (ref) => {
+    const issueRepo = issueRepoOf(ref, prRepo);
+    const labels = await fetchIssueLabels(issueRepo, ref.number);
+    return labels.some((l) => l.toLowerCase() === 'icebox') ? `${issueRepo}#${ref.number}` : null;
+  }));
+  return found.filter(Boolean);
 }
 
 /** Load one GitHub PR and normalize it; used by triage and by `perform` to re-check a PR before a merge. */
 export async function loadGithub(repo, number) {
   const fields = 'number,title,author,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,'
-    + 'reviewDecision,latestReviews,commits,statusCheckRollup,closingIssuesReferences,url,'
-    + 'createdAt,updatedAt';
+    + 'reviewDecision,latestReviews,reviewRequests,maintainerCanModify,commits,statusCheckRollup,'
+    + 'closingIssuesReferences,url,createdAt,updatedAt';
   const view = () => cli('gh', ['pr', 'view', String(number), '--repo', repo, '--json', fields]);
   let pr = await view();
   if (pr.mergeStateStatus === 'UNKNOWN') {
     await sleep(2000); // GitHub computes mergeability lazily.
     pr = await view();
   }
-  const [baseMerges, unresolvedThreads] = await Promise.all(
-    [verifiedBaseMergesFor(repo, pr), fetchUnresolvedThreads(repo, number)]);
-  return normalizeGithub(repo, pr, baseMerges, unresolvedThreads);
+  // `gh pr view` has no author association; the REST pull request endpoint does.
+  const [baseMerges, unresolvedThreads, iceboxIssues, rest] = await Promise.all([
+    verifiedBaseMergesFor(repo, pr), fetchUnresolvedThreads(repo, number), fetchIceboxIssues(repo, pr.closingIssuesReferences),
+    cli('gh', ['api', `repos/${repo}/pulls/${number}`])]);
+  return normalizeGithub(repo, { ...pr, authorAssociation: rest.author_association }, baseMerges, unresolvedThreads, { iceboxIssues });
 }
 
 // The only completed conclusions that count as green. GitHub itself treats NEUTRAL and SKIPPED as passing
@@ -247,9 +322,12 @@ export function latestApprovalTime(latestReviews) {
  * @param {object} pr the payload
  * @param {Set<string>} [verifiedBaseMerges] commit ids confirmed as merges of the base branch; any other
  *   commit made after the latest approval voids it (gh leaves commit.oid on reviews empty, so time is compared)
- * @param {number} [unresolvedThreads] review threads not yet resolved; any of them keeps a PR from `merge`
+ * @param {number|{count: number, authors?: string[], threadIds?: string[]}} [unresolvedThreads] review threads not yet
+ *   resolved (a count, or the detail from GitHub); any of them keeps a PR from `merge`
+ * @param {{iceboxIssues?: string[]}} [extras] linked issues carrying the `icebox` label, as "owner/repo#number"
  */
-export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unresolvedThreads = 0) {
+export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unresolvedThreads = 0, extras = {}) {
+  const threads = typeof unresolvedThreads === 'number' ? { count: unresolvedThreads } : unresolvedThreads;
   const { failing, pending } = summarizeChecks(pr.statusCheckRollup);
   const reviews = pr.latestReviews ?? [];
   const approvedAt = latestApprovalTime(reviews);
@@ -266,8 +344,17 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
     conflicting: pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY',
     behind: pr.mergeStateStatus === 'BEHIND',
     mergeClean: pr.mergeStateStatus === 'CLEAN', mergeState: pr.mergeStateStatus,
-    staleApproval, approvalFreshnessKnown: true, unresolvedDiscussions: unresolvedThreads > 0,
+    staleApproval, approvalFreshnessKnown: true, unresolvedDiscussions: threads.count > 0,
+    unresolvedThreadCount: threads.count, unresolvedThreadAuthors: threads.authors ?? [],
+    unresolvedThreadIds: threads.threadIds ?? [],
     hasLinkedIssue: (pr.closingIssuesReferences ?? []).length > 0,
+    iceboxIssues: extras.iceboxIssues ?? [],
+    // Reviews still requested: a user login or a team slug. A required review that is missing shows up here.
+    requestedReviewers: (pr.reviewRequests ?? []).map((r) => r.login ?? r.slug ?? r.name).filter(Boolean),
+    // Anyone who is not a member or owner of the organization. Unknown when GitHub does not say.
+    outsideContributor: pr.authorAssociation ? !['MEMBER', 'OWNER'].includes(pr.authorAssociation) : false,
+    // Whether a maintainer may push to the PR's branch; `pr-update` pushes to someone else's branch only if so.
+    maintainerCanModify: Boolean(pr.maintainerCanModify),
   };
 }
 
@@ -324,7 +411,10 @@ export function normalizeGitlab(mr, detail, approvals) {
     // GitLab exposes no approval timestamp here, so freshness cannot be verified.
     staleApproval: false, approvalFreshnessKnown: false,
     unresolvedDiscussions: status === 'discussions_not_resolved',
+    unresolvedThreadCount: status === 'discussions_not_resolved' ? 1 : 0, unresolvedThreadAuthors: [], unresolvedThreadIds: [],
     hasLinkedIssue: /(fixes|closes|resolves|refs)\s+\S*#\d+/i.test(`${mr.title} ${mr.description ?? ''}`),
+    iceboxIssues: [], requestedReviewers: (detail.reviewers ?? []).map((r) => r.username).filter(Boolean),
+    outsideContributor: false,
   };
 }
 
@@ -335,7 +425,17 @@ function decision(route, ...reasons) {
   return { route, reasons };
 }
 
-function classifyDraft(rec, stale, idleDays) {
+/**
+ * A stale draft is nudged. A draft on the keep-open list (a draft the user wants left open for now) is nudged only
+ * after the stale threshold plus KEEP_OPEN_EXTRA_DAYS. The user's own drafts are nudged like any other.
+ */
+function classifyDraft(rec, { stale, idleDays, staleDays, keepOpen }) {
+  if (keepOpen) {
+    const threshold = staleDays + KEEP_OPEN_EXTRA_DAYS;
+    return idleDays >= threshold
+      ? decision('nudge-draft', `draft idle ${idleDays} days (on the keep-open list, nudged after ${threshold})`)
+      : decision('skip', `draft on the keep-open list; it is nudged after ${threshold} idle days, idle ${idleDays} now`);
+  }
   return stale ? decision('nudge-draft', `draft idle ${idleDays} days`) : decision('skip', 'draft');
 }
 
@@ -346,8 +446,25 @@ function needsChanges(rec) {
 }
 
 function changesReason(rec) {
-  if (rec.unresolvedDiscussions) return 'unresolved discussions';
+  if (rec.unresolvedDiscussions) return unresolvedReason(rec);
   return `changes requested by ${rec.changesRequestedBy.join(', ') || 'a reviewer'}`;
+}
+
+/** The open review conversations, with how many and who opened them. */
+function unresolvedReason(rec) {
+  const count = rec.unresolvedThreadCount || 1;
+  const from = rec.unresolvedThreadAuthors?.length ? ` from ${rec.unresolvedThreadAuthors.join(', ')}` : '';
+  return `unresolved discussions: ${count} open conversation${count === 1 ? '' : 's'}${from}`;
+}
+
+/**
+ * Open conversations on someone else's PR that is not yet in "changes requested": the PR must be, so the swarm
+ * submits one Request changes review that names them. The user's own PR goes to `pr-update` instead, which
+ * resolves each conversation with a fix or a rationale.
+ */
+function openConversationsOnOthersPr(rec, mine) {
+  return rec.unresolvedDiscussions && !mine
+    && rec.reviewDecision !== 'CHANGES_REQUESTED' && rec.changesRequestedBy.length === 0;
 }
 
 /** Conflicts, failing checks, requested changes, or a branch behind its base. Null when none apply. */
@@ -355,19 +472,33 @@ function classifyBlocked(rec, mine) {
   const fixer = mine ? 'update' : 'ping-author';
   if (rec.conflicting) return decision(fixer, 'merge conflict');
   if (rec.failingChecks.length) return decision(fixer, `failing checks: ${rec.failingChecks.join(', ')}`);
+  if (openConversationsOnOthersPr(rec, mine)) return decision('request-changes', unresolvedReason(rec));
   if (needsChanges(rec)) return decision('update', changesReason(rec));
   if (rec.behind) return decision('update-branch', 'branch behind base');
   return null;
 }
 
+/**
+ * An approved PR that is not CLEAN. When the merge state is BLOCKED and a review is still requested (a code owner or
+ * another required reviewer), the swarm can supply it as the user after verifying the PR, so the PR goes to `review`.
+ * It names the missing reviewers either way. The user cannot approve their own PR.
+ */
+function classifyNotClean(rec, mine) {
+  const who = rec.requestedReviewers ?? [];
+  if (rec.mergeState === 'BLOCKED' && who.length > 0) {
+    if (mine) return decision('skip', `approved, but a required review from ${who.join(', ')} is outstanding; you cannot approve your own PR`);
+    return decision('review',
+      `approved, but the merge state is BLOCKED until a required review from ${who.join(', ')} is given; the swarm can supply it after verification`);
+  }
+  const missing = who.length > 0 ? ` (review requested from ${who.join(', ')})` : ' (a required review or rule is unmet)';
+  return decision('skip', `approved but merge state is ${rec.mergeState}, not CLEAN${missing}`);
+}
+
 /** The merge gate for an approved PR. Only the last line routes to merge. */
-function classifyApproved(rec) {
+function classifyApproved(rec, mine) {
   if (rec.staleApproval) return decision('review', 'approval predates latest commit');
   if (rec.pendingChecks) return decision('skip', 'approved but checks still running');
-  if (!rec.mergeClean) {
-    return decision('skip', `approved but merge state is ${rec.mergeState}, not CLEAN`
-      + ' (branch protection or code-owner review outstanding)');
-  }
+  if (!rec.mergeClean) return classifyNotClean(rec, mine);
   if (isInfraRepo(rec.repo)) {
     return decision('escalate-human', 'approved and clean; infra repo needs human confirmation to merge');
   }
@@ -383,22 +514,30 @@ function classifyUnreviewed(rec, mine) {
   return decision('review', ...reasons);
 }
 
-function decide(rec, { mine, stale, idleDays }) {
-  if (rec.isDraft) return classifyDraft(rec, stale, idleDays);
+function decide(rec, context) {
+  const { mine } = context;
+  if (rec.isDraft) return classifyDraft(rec, context);
   if (isReleasePr(rec)) return decision('escalate-human', 'release PR: never auto-merged');
+  // A PR on an icebox issue is held: the ticket must say the work is wanted before the PR moves.
+  if ((rec.iceboxIssues ?? []).length > 0) {
+    return decision('hold', `linked issue ${rec.iceboxIssues.join(', ')} is icebox; update the ticket to reflect the state before this PR moves`);
+  }
   const blocked = classifyBlocked(rec, mine);
   if (blocked) return blocked;
-  if (rec.reviewDecision === 'APPROVED') return classifyApproved(rec);
+  if (rec.reviewDecision === 'APPROVED') return classifyApproved(rec, mine);
   return classifyUnreviewed(rec, mine);
 }
 
-export function classify(rec, { me, meGitlab, staleDays, now }) {
+export function classify(rec, {
+  me, meGitlab, staleDays, now, keepOpen = new Set(),
+}) {
   const myLogin = rec.provider === 'gitlab' ? meGitlab : me;
   const mine = Boolean(myLogin) && rec.author.toLowerCase() === myLogin.toLowerCase();
   const idleDays = Math.floor((now - Date.parse(rec.updatedAt)) / DAY_MS);
   const ageDays = Math.floor((now - Date.parse(rec.createdAt)) / DAY_MS);
   const stale = idleDays >= staleDays;
-  const { route, reasons } = decide(rec, { mine, stale, idleDays });
+  const onKeepOpenList = keepOpen.has(`${rec.repo}#${rec.number}`.toLowerCase());
+  const { route, reasons } = decide(rec, { mine, stale, idleDays, staleDays, keepOpen: onKeepOpenList });
   return { ...rec, mine, idleDays, ageDays, stale, route, reasons };
 }
 
@@ -407,7 +546,8 @@ export function classify(rec, { me, meGitlab, staleDays, now }) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const now = Date.now();
-  const opts = { me: args.me, meGitlab: args.meGitlab, staleDays: args.staleDays, now };
+  const keepOpen = await loadKeepOpen(args.keepOpenFile);
+  const opts = { me: args.me, meGitlab: args.meGitlab, staleDays: args.staleDays, now, keepOpen };
 
   const ghListed = await listGithub(args);
   const glListed = args.gitlab ? await listGitlab(args) : [];

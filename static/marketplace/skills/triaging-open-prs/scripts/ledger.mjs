@@ -8,6 +8,7 @@
 // - Merge guard: rejects --admin and any PR that is not a GitHub, non-release, non-infra PR
 //   routed to `merge`.
 
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename, open, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,9 @@ export class UnknownWriteClassError extends Error {}
 export class WriteShapeError extends Error {}
 
 export const WRITE_CLASSES = ['comment', 'update-branch', 'push', 'review', 'approval', 'merge'];
-export const COMMENT_KINDS = ['stale-nudge', 'ping-author', 'review', 'approval', 'update-summary'];
+export const COMMENT_KINDS = [
+  'stale-nudge', 'ping-author', 'review', 'approval', 'update-summary', 'icebox-notice', 'hold-notice', 'approval-pending',
+];
 
 const REPO_RE = /^[\w.-]+(\/[\w.-]+)+$/;
 const PROVIDERS = new Set(['github', 'gitlab']);
@@ -28,19 +31,80 @@ export function stateDir(env = process.env) {
   return env.PR_SWARM_STATE_DIR ?? path.join(env.HOME ?? homedir(), '.pr-swarm');
 }
 
+/**
+ * The ledger file of one PR. The repository is URL-encoded into a single directory name, which is injective:
+ * a plain replacement of `/` is not, because `_` is a valid repository character, so `a/b__c` and `a__b/c`
+ * would share one ledger.
+ */
 export function ledgerPath(dir, provider, repo, number) {
   if (!PROVIDERS.has(provider)) throw new LedgerError(`Unknown provider: ${provider}`);
   if (!REPO_RE.test(repo) || repo.split('/').some((seg) => seg === '.' || seg === '..')) {
     throw new LedgerError(`Invalid repository path: ${repo}`);
   }
   if (!Number.isInteger(number) || number <= 0) throw new LedgerError(`Invalid PR number: ${number}`);
-  return path.join(dir, provider, repo.replaceAll('/', '__'), `${number}.json`);
+  return path.join(dir, provider, encodeURIComponent(repo), `${number}.json`);
 }
 
 const LOCK_STALE_MS = 10 * 60 * 1000; // a crashed run's lock is taken over after this long
+const GUARD_STALE_MS = 30 * 1000; // the reclaim guard is held for milliseconds, so a much older one is a crashed run's
 const LOCK_WAIT_MS = 30 * 1000;
 const LOCK_POLL_MS = 50;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Create a file exclusively, writing the owner's token into it. False when the file already exists. */
+async function createExclusive(file, token) {
+  let handle;
+  try {
+    handle = await open(file, 'wx');
+  } catch (err) {
+    if (err.code === 'EEXIST') return false;
+    throw err;
+  }
+  try {
+    await handle.writeFile(token);
+  } finally {
+    await handle.close();
+  }
+  return true;
+}
+
+const statOrNull = (file) => stat(file).catch((err) => {
+  if (err.code === 'ENOENT') return null;
+  throw err;
+});
+
+/**
+ * Take over a lock that went stale. Removing the stale lock and creating the new one are not one atomic step, so
+ * a process that saw the lock go stale could remove a live lock that another process had created in the meantime.
+ * A guard file, created exclusively, serializes reclaims: under it the lock is looked at again, and it is removed
+ * only when it is still the very file that was seen stale (same modification time, still older than the limit).
+ * The new lock is created before the guard is released, so no second reclaim can interleave.
+ * @param {string} lockFile
+ * @param {number} observedMtimeMs the modification time of the lock when it was seen stale
+ * @param {string} token the caller's ownership token, written into the new lock
+ * @param {() => number} [now]
+ * @returns {Promise<boolean>} true when the caller now holds the lock
+ */
+export async function reclaimStaleLock(lockFile, observedMtimeMs, token, now = Date.now) {
+  const guardFile = `${lockFile}.reclaim`;
+  if (!(await createExclusive(guardFile, token))) {
+    // Someone else is reclaiming. A guard that has outlived any reclaim belongs to a crashed run.
+    const guard = await statOrNull(guardFile);
+    if (guard && now() - guard.mtimeMs > GUARD_STALE_MS) await rm(guardFile, { force: true });
+    return false;
+  }
+  try {
+    const current = await statOrNull(lockFile);
+    if (current) {
+      const stillTheStaleLock = current.mtimeMs === observedMtimeMs && now() - current.mtimeMs > LOCK_STALE_MS;
+      if (!stillTheStaleLock) return false; // another run replaced it: it is live, leave it alone
+      await rm(lockFile, { force: true });
+    }
+    return await createExclusive(lockFile, token);
+  } finally {
+    await rm(guardFile, { force: true });
+  }
+}
 
 /** Read a PR's ledger file, or an empty ledger when none exists. */
 async function readLedgerData(file, pr) {
@@ -83,34 +147,42 @@ export class Ledger {
     this.data = await readLedgerData(this.file, this.data.pr);
   }
 
-  /** Create the lock file exclusively; wait while another run holds it, and take over a stale one. */
+  /**
+   * Create the lock file exclusively, with an ownership token inside; wait while another run holds it, and take
+   * over a stale one through `reclaimStaleLock`.
+   */
   async acquireLock(deadline) {
     const lockFile = `${this.file}.lock`;
+    const token = randomUUID();
     await mkdir(path.dirname(this.file), { recursive: true });
-    try {
-      const handle = await open(lockFile, 'wx');
-      await handle.close();
-      return lockFile;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
+    for (;;) {
+      if (await createExclusive(lockFile, token)) return { lockFile, token };
+      const held = await statOrNull(lockFile);
+      if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS
+        && await reclaimStaleLock(lockFile, held.mtimeMs, token)) {
+        return { lockFile, token };
+      }
+      if (Date.now() > deadline) throw new LedgerError(`Timed out waiting for the ledger lock: ${lockFile}`);
+      await sleep(LOCK_POLL_MS);
     }
-    const held = await stat(lockFile).catch((err) => {
+  }
+
+  /** Remove the lock only when it still carries this run's token, so a run never removes a lock it does not own. */
+  async releaseLock({ lockFile, token }) {
+    const owner = await readFile(lockFile, 'utf8').catch((err) => {
       if (err.code === 'ENOENT') return null;
       throw err;
     });
-    if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) await rm(lockFile, { force: true });
-    if (Date.now() > deadline) throw new LedgerError(`Timed out waiting for the ledger lock: ${lockFile}`);
-    await sleep(LOCK_POLL_MS);
-    return this.acquireLock(deadline);
+    if (owner === token) await rm(lockFile, { force: true });
   }
 
   /** Run fn while holding this PR's lock, so a check and the write it guards cannot interleave with another run. */
   async withLock(fn) {
-    const lockFile = await this.acquireLock(Date.now() + LOCK_WAIT_MS);
+    const lock = await this.acquireLock(Date.now() + LOCK_WAIT_MS);
     try {
       return await fn();
     } finally {
-      await rm(lockFile, { force: true });
+      await this.releaseLock(lock);
     }
   }
 
@@ -170,6 +242,52 @@ export class Ledger {
     await writeFile(tmp, `${JSON.stringify(this.data, null, 2)}\n`);
     await rename(tmp, this.file);
   }
+}
+
+export const VERDICTS = ['pass', 'fix', 'block', 'hold'];
+const FINDING_SEVERITIES = new Set(['BLOCK', 'WARN', 'FIX']);
+const FINDING_ID_RE = /^[A-Z]\d+$/;
+
+function assertSingleId(id, where) {
+  if (typeof id !== 'string' || !FINDING_ID_RE.test(id)) {
+    throw new LedgerError(`${where} must carry exactly one standard ID such as E1, not ${JSON.stringify(id)}; list a combined finding as separate findings`);
+  }
+}
+
+/**
+ * Check a verifier verdict record (see standards.md) and return the two values the merge gate needs.
+ * A record names the head commit it covers (`headSha`), lists every finding under one standard ID, and may carry
+ * `warnings` and `passed`. A `hold` verdict also says what the PR is waiting for (`waitingFor`).
+ * @param {object} record
+ * @returns {{verdict: string, headSha: string}}
+ */
+export function validateVerdict(record) {
+  if (record === null || typeof record !== 'object') throw new LedgerError('A verdict record must be an object');
+  if (!VERDICTS.includes(record.verdict)) throw new LedgerError(`A verdict is one of ${VERDICTS.join(', ')}, not ${JSON.stringify(record.verdict)}`);
+  if (typeof record.headSha !== 'string' || record.headSha === '') {
+    throw new LedgerError('A verdict record must name the head commit it covers (headSha)');
+  }
+  const findings = record.findings ?? [];
+  for (const finding of findings) {
+    assertSingleId(finding.id, 'A finding');
+    if (!FINDING_SEVERITIES.has(finding.severity)) throw new LedgerError(`Finding ${finding.id} has an unknown severity ${JSON.stringify(finding.severity)}`);
+  }
+  for (const warning of record.warnings ?? []) assertSingleId(warning.id, 'A warning');
+  if (record.passed !== undefined && (!Array.isArray(record.passed) || record.passed.some((p) => typeof p !== 'string' || p === ''))) {
+    throw new LedgerError('passed must be a list of standard IDs');
+  }
+  const severities = new Set(findings.map((f) => f.severity));
+  if (record.verdict === 'pass' && (severities.has('BLOCK') || severities.has('FIX'))) {
+    throw new LedgerError('A pass verdict cannot carry a BLOCK or FIX finding');
+  }
+  if (record.verdict === 'fix' && (severities.has('BLOCK') || !severities.has('FIX'))) {
+    throw new LedgerError('A fix verdict carries FIX findings and no BLOCK finding');
+  }
+  if (record.verdict === 'block' && !severities.has('BLOCK')) throw new LedgerError('A block verdict carries at least one BLOCK finding');
+  if (record.verdict === 'hold' && !(typeof record.waitingFor === 'string' && record.waitingFor.trim() !== '')) {
+    throw new LedgerError('A hold verdict says what the PR is waiting for (waitingFor)');
+  }
+  return { verdict: record.verdict, headSha: record.headSha };
 }
 
 /**
@@ -250,8 +368,26 @@ export function assertCommandMatchesClass(writeClass, invocation) {
   if (startsWith(argv, ['gh', 'pr', 'review'])) assertReviewAction(writeClass, argv);
 }
 
-/** `gh api` may only POST to a pull request review or review comment. */
+/**
+ * The one GraphQL mutation the swarm may run: resolving a review thread it has answered. Agents pass this exact
+ * text as `-f query=...` together with `-f id=<thread id>`.
+ */
+export const RESOLVE_THREAD_QUERY = 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }';
+
+/** `gh api graphql` is allowed only for the resolve-thread mutation above, with a thread id. */
+function assertResolveThreadCall(argv) {
+  const queries = argv.filter((a) => a.startsWith('query='));
+  if (queries.length !== 1 || queries[0] !== `query=${RESOLVE_THREAD_QUERY}` || !argv.some((a) => /^id=\S+$/.test(a))) {
+    throw new WriteShapeError('gh api graphql may only run the resolve-thread mutation, with a thread id');
+  }
+}
+
+/** `gh api` may only POST to a pull request review or review comment, or resolve a review thread. */
 function assertReviewApiCall(argv) {
+  if (argv[2] === 'graphql') {
+    assertResolveThreadCall(argv);
+    return;
+  }
   if (!argv.some((a) => REVIEW_API_PATH_RE.test(a))) {
     throw new WriteShapeError('gh api may only post to a pull request review or review comment');
   }
@@ -276,6 +412,34 @@ function assertReviewAction(writeClass, argv) {
     throw new WriteShapeError('An approval runs only as the approval class, not review');
   }
 }
+
+const PROTECTED_BRANCH_RE = /^(main|master|develop|trunk|release\/.+|rc\/.+|hotfix\/.+)$/i;
+
+/**
+ * Throw unless a `git push` goes to the PR's own branch. The allowlist above only rejects forceful pushes, so
+ * `git push origin main` would otherwise pass. A push is `git push [options] origin <branch>` or
+ * `git push [options] origin HEAD:<branch>`, where <branch> is the PR record's head branch and not a protected branch.
+ * Other commands are not pushes and are left to the class check.
+ * @param {{command: string, args: string[]}} invocation
+ * @param {{headRef?: string}} record the PR's triage record
+ */
+export function assertPushTarget(invocation, record) {
+  const argv = withoutGitDirectory([invocation.command, ...(invocation.args ?? [])]);
+  if (!startsWith(argv, ['git', 'push'])) return;
+  const branch = record?.headRef;
+  if (!branch) throw new WriteShapeError('A push needs the PR record (--record-file), so its target can be checked against the PR branch');
+  if (PROTECTED_BRANCH_RE.test(branch)) throw new WriteShapeError(`A push never targets the protected branch ${branch}`);
+  const [remote, refspec, ...extra] = argv.slice(2).filter((a) => !a.startsWith('-'));
+  if (remote !== 'origin' || refspec === undefined || extra.length > 0) {
+    throw new WriteShapeError('A push is `git push origin <PR branch>` or `git push origin HEAD:<PR branch>`');
+  }
+  const destination = refspec.includes(':') ? refspec.slice(refspec.indexOf(':') + 1) : refspec;
+  if (destination !== branch && destination !== `refs/heads/${branch}`) {
+    throw new WriteShapeError(`The push targets ${destination}, not the PR branch ${branch}`);
+  }
+}
+
+const EXECUTABLE_BY_PROVIDER = { github: 'gh', gitlab: 'glab' };
 
 const PUBLIC_HOSTS = ['github.com'];
 
@@ -312,6 +476,11 @@ function commandTarget(argv) {
  * @param {{gitlabHost?: string}} [options] the configured GitLab host, the only host prefix accepted besides github.com
  */
 export function assertTargetMatches(invocation, locator, { gitlabHost } = {}) {
+  // `gh` acts on GitHub and `glab` on GitLab, so a command for one service can never be recorded under the other.
+  const executable = EXECUTABLE_BY_PROVIDER[locator.provider];
+  if (locator.provider !== undefined && invocation.command !== executable) {
+    throw new WriteShapeError(`A ${locator.provider} pull request is acted on with ${executable}, not ${invocation.command}`);
+  }
   const target = commandTarget([invocation.command, ...(invocation.args ?? [])]);
   if (!target) throw new WriteShapeError('The command must name the pull request it acts on, with its repository and number');
   const sameRepo = normalizeRepo(target.repo, gitlabHost) === normalizeRepo(locator.repo, gitlabHost);
@@ -339,6 +508,7 @@ export function createWriteGate({ enabled = [], runner }) {
         throw new MergeGuardError('--admin is never allowed');
       }
       assertCommandMatchesClass(writeClass, invocation); // checked in a dry run too, so a bad command shows up early
+      if (writeClass === 'push') assertPushTarget(invocation, record);
       if (!on.has(writeClass)) return { executed: false, dryRun: true, invocation };
       if (writeClass === 'merge') guardMerge(invocation, record);
       const result = await runner(invocation);

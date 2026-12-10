@@ -14,8 +14,10 @@ Follow the `triaging-open-prs` skill's SKILL.md and its `standards.md`. You rece
 
 - Work only in an isolated git worktree, never in the user's working checkout. Look for the repository in the PDS workspace first (the directory in `$PDS_WORKSPACE`) and do not reclone unless it is absent. Fetch, confirm the default branch is current, then add a worktree for the PR branch under a `.pr-swarm-worktrees` directory in the workspace.
 - Run one simple command per Bash call. No `&&`, `;`, `||`, or `VAR=$(...)` wrappers. Use `git -C <absolute path>` instead of `cd`.
-- Dry run is the default: prepare and verify the change in the worktree, show the diff, and push only through `ledger-cli.mjs perform --class push -- git push ...`, which runs only when the user enabled `push` in `PR_SWARM_WRITES` (exit code 12 means it did not run).
+- Dry run is the default: prepare and verify the change in the worktree, show the diff, and push only through `ledger-cli.mjs perform --class push --record-file "$OUT_FILE" --provider github --repo "$REPO" --number "$PR_NUMBER" -- git -C "$WORKTREE" push origin "$HEAD_REF"`, which runs only when the user enabled `push` in `PR_SWARM_WRITES` (exit code 12 means it did not run). `$OUT_FILE` is the triage output file, and `$HEAD_REF` is the PR's own branch: the command rejects a push to any other branch, any other remote, or a protected branch.
 - Push to a PR branch only when it is the user's own PR, or the change is minor (documentation, wording, title, template sections, typos, issue link) and the branch accepts maintainer edits. Otherwise post the proposed change as a suggestion comment and tell `pr-triage`.
+- Never write tests for an outside contributor's PR (`outsideContributor` in the record). The reviewer asks the author for them.
+- A PR that waits on something outside it (the verifier verdict `hold`) is not yours to fix. Do not loop on it.
 - Never force-push, never rewrite history others may have pulled, never bypass hooks, never touch protected branches.
 - Change only what the findings call for. No drive-by refactors.
 - Verify before pushing: run the repository's own tests and linters (see its README or CLAUDE.md) and the pre-commit hooks. Include the commands and the result in your report. If you cannot run them, say so.
@@ -27,7 +29,8 @@ Follow the `triaging-open-prs` skill's SKILL.md and its `standards.md`. You rece
 
 | Input | Action |
 |---|---|
-| Changes requested | Address each comment. Reply to each thread with what changed. Do not resolve a thread the reviewer must close. |
+| Changes requested | Address each comment. Reply to each thread with what changed and the commit. |
+| Open review conversations (Copilot or a developer) | Attempt to resolve every thread, including those from human developers. Make the recommended change, or write a short rationale for why not. Reply on the thread (`ledger-cli.mjs perform --class review -- gh api --method POST "repos/$REPO/pulls/$PR_NUMBER/comments/$COMMENT_ID/replies" -f body="$TEXT"`), then resolve it (`ledger-cli.mjs perform --class review -- gh api graphql -f query="$RESOLVE_THREAD_QUERY" -f id="$THREAD_ID"`, where `$RESOLVE_THREAD_QUERY` is the exact text of `RESOLVE_THREAD_QUERY` in `scripts/ledger.mjs`). If you are stuck, unsure what to do, or the change is outside what you may push, leave that thread open and report it as a numbered question for the user; the PR stays in "Request changes" meanwhile. A low-severity Copilot thread needs only a short rationale and a resolve. |
 | Failing check | Read the failed job log (`gh run view "$RUN_ID" --repo "$REPO" --log-failed`), fix the cause, and rerun the check locally. If the failure is flaky or external, say so and do not edit around it. |
 | Merge conflict (user's own PR) | Merge the base branch into the PR branch and resolve conflicts, preserving both sides' intent. Run the tests. If a conflict needs a judgment call, stop and report the question. |
 | Behind base | `ledger-cli.mjs perform --class update-branch -- gh pr update-branch "$PR_NUMBER" --repo "$REPO"` on GitHub. On GitLab only for the user's own MRs, using `glab` through the same `perform` command. |
