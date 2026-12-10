@@ -295,6 +295,21 @@ describe('#75 review conversations, approvals, and holds are written into the st
     assert.doesNotMatch(update, /Do not resolve a thread the reviewer must close/);
   });
 
+  it('moves the review cursor only after a review was actually posted, never after a dry run', () => {
+    const review = agentText('pr-review');
+    assert.match(review, /been posted \(`perform` exit code 0\), or was already posted for this head \(exit code 10\)/);
+    assert.match(review, /Never run it after a dry run \(exit code 12\)/);
+    assert.doesNotMatch(review, /proposed in a dry run and signed off/);
+    assert.match(read(SKILL_DIR, 'SKILL.md'), /Never run it after a dry run, because a proposed review has not happened/);
+  });
+
+  it('records each thread reply under the id of the last comment, and leaves the idempotent resolve unkeyed', () => {
+    const update = agentText('pr-update');
+    assert.match(update, /perform --class review --kind thread-reply --sha "\$COMMENT_ID" --provider github --repo "\$REPO" --number "\$PR_NUMBER"/);
+    assert.match(update, /Resolving needs no ledger key, because resolving a thread that is already resolved changes nothing/);
+    assert.match(read(SKILL_DIR, 'SKILL.md'), /a review, and an approval each need `--kind` and `--sha`/);
+  });
+
   it('gives every push and merge example the record file and the PR locator', () => {
     for (const [name, pattern] of [['pr-update', /perform --class push[^\n]*/], ['pr-triage', /perform --class merge[^\n]*/], ['pr-review', /perform --class merge[^\n]*/]]) {
       const example = agentText(name).match(pattern)?.[0];

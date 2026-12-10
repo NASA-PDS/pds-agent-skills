@@ -241,14 +241,26 @@ async function fetchUnresolvedThreads(repo, number) {
   return { count: open.length, authors: unresolvedThreadAuthors(open), threadIds: open.map((t) => t.id) };
 }
 
-/** The label names of an issue, or an empty list when it cannot be read (a private or deleted issue). */
-async function fetchIssueLabels(issueRepo, issueNumber) {
+/** True when `gh api` reports that the resource does not exist (404) or is gone (410), not an outage or a limit. */
+export function isMissingResourceError(err) {
+  return err instanceof CliCommandError && /HTTP (404|410)\b/.test(err.message);
+}
+
+/**
+ * The label names of an issue. An issue that does not exist, or that the token cannot see, has no labels to read.
+ * Any other failure (an outage, a rate limit, a permission error) is not "no labels": it is rethrown, so the PR is
+ * reported as an error for a human to look at, and is not treated as free of an icebox label.
+ * @param {string} issueRepo owner/name
+ * @param {number} issueNumber
+ * @param {(args: string[]) => Promise<object>} [api] runs `gh` with these arguments and parses the JSON
+ */
+export async function fetchIssueLabels(issueRepo, issueNumber, api = (args) => cli('gh', args)) {
   try {
-    const issue = await cli('gh', ['api', `repos/${issueRepo}/issues/${issueNumber}`]);
+    const issue = await api(['api', `repos/${issueRepo}/issues/${issueNumber}`]);
     return (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l.name));
   } catch (err) {
-    if (!(err instanceof CliCommandError)) throw err;
-    return [];
+    if (isMissingResourceError(err)) return [];
+    throw err;
   }
 }
 
@@ -259,11 +271,11 @@ function issueRepoOf(ref, prRepo) {
   return r?.owner?.login && r?.name ? `${r.owner.login}/${r.name}` : prRepo;
 }
 
-/** The linked issues that carry the `icebox` label, as "owner/repo#number". */
-async function fetchIceboxIssues(prRepo, closingRefs = []) {
+/** The linked issues that carry the `icebox` label, as "owner/repo#number". A failed lookup is thrown, not skipped. */
+export async function fetchIceboxIssues(prRepo, closingRefs = [], api = undefined) {
   const found = await Promise.all(closingRefs.map(async (ref) => {
     const issueRepo = issueRepoOf(ref, prRepo);
-    const labels = await fetchIssueLabels(issueRepo, ref.number);
+    const labels = await fetchIssueLabels(issueRepo, ref.number, api);
     return labels.some((l) => l.toLowerCase() === 'icebox') ? `${issueRepo}#${ref.number}` : null;
   }));
   return found.filter(Boolean);

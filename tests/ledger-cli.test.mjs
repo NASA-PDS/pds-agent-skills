@@ -255,10 +255,11 @@ describe('#78 ledger command line: every write goes through the gate', () => {
 
   it('does not let one enabled class run another', async () => {
     const runner = recordingRunner();
-    const result = await perform(['--class', 'approval', ...approve], { writes: 'comment,review', runner });
+    const approval = ['--class', 'approval', ...PR, '--kind', 'approval', '--sha', SHA, ...approve];
+    const result = await perform(approval, { writes: 'comment,review', runner });
     assert.equal(result.code, EXIT.DRY_RUN);
     assert.equal(runner.calls.length, 0);
-    assert.equal((await perform(['--class', 'approval', ...approve], { writes: 'approval', runner })).code, EXIT.OK);
+    assert.equal((await perform(approval, { writes: 'approval', runner })).code, EXIT.OK);
     assert.equal(runner.calls.length, 1);
   });
 
@@ -337,7 +338,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     for (const command of [otherPr, otherRepo, noTarget]) {
       await assert.rejects(perform([...withKind, ...command], { writes: 'comment', runner }), WriteShapeError);
     }
-    await assert.rejects(perform(['--class', 'review', ...PR, ...otherPr], { writes: 'review', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'review', ...PR, '--kind', 'review', '--sha', SHA, ...otherPr], { writes: 'review', runner }), WriteShapeError);
     assert.equal(runner.calls.length, 0);
     const shown = JSON.parse((await run(['show', ...PR], { env: { PR_SWARM_STATE_DIR: dir } })).out);
     assert.equal(shown.comments.length, 0, 'nothing was recorded for either PR');
@@ -346,15 +347,16 @@ describe('#78 ledger command line: every write goes through the gate', () => {
   it('refuses an approval that is not gh pr review --approve, and a review that is', async () => {
     const runner = recordingRunner();
     const review = (flag) => ['--', 'gh', 'pr', 'review', '12', '--repo', 'example-org/example-app', flag];
-    await assert.rejects(perform(['--class', 'approval', ...review('--request-changes')], { writes: 'approval', runner }), WriteShapeError);
-    await assert.rejects(perform(['--class', 'review', ...review('--approve')], { writes: 'review', runner }), WriteShapeError);
+    const keyed = (writeClass) => ['--class', writeClass, ...PR, '--kind', writeClass, '--sha', SHA];
+    await assert.rejects(perform([...keyed('approval'), ...review('--request-changes')], { writes: 'approval', runner }), WriteShapeError);
+    await assert.rejects(perform([...keyed('review'), ...review('--approve')], { writes: 'review', runner }), WriteShapeError);
     assert.equal(runner.calls.length, 0);
   });
 
   it('refuses a merge-shaped command under any class but merge, and a command the class does not allow', async () => {
     const runner = recordingRunner();
     await assert.rejects(perform(['--class', 'comment', ...PR, '--kind', 'review', '--sha', SHA, ...mergeCmd], { writes: 'comment,merge', runner }), WriteShapeError);
-    await assert.rejects(perform(['--class', 'approval', ...mergeCmd], { writes: 'approval,merge', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'approval', ...PR, '--kind', 'approval', '--sha', SHA, ...mergeCmd], { writes: 'approval,merge', runner }), WriteShapeError);
     await assert.rejects(perform(['--class', 'push', '--', 'git', 'push', '--force'], { writes: 'push', runner }), WriteShapeError);
     assert.equal(runner.calls.length, 0);
   });
@@ -448,7 +450,7 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
     const resolve = ['--', 'gh', 'api', 'graphql', '-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_kwDOabc'];
     assert.equal((await perform(['--class', 'review', ...resolve], { runner })).code, EXIT.DRY_RUN);
     assert.equal((await perform(['--class', 'review', ...resolve], { writes: 'review', runner })).code, EXIT.OK);
-    await assert.rejects(perform(['--class', 'review', '--', 'gh', 'api', 'graphql', '-f', 'query=query { viewer { login } }', '-f', 'id=x'],
+    await assert.rejects(perform(['--class', 'review', ...PR, '--kind', 'review', '--sha', SHA, '--', 'gh', 'api', 'graphql', '-f', 'query=query { viewer { login } }', '-f', 'id=x'],
       { writes: 'review', runner }), WriteShapeError);
     await assert.rejects(perform(['--class', 'approval', ...resolve], { writes: 'approval', runner }), WriteShapeError);
     assert.equal(calls.length, 1);
@@ -534,6 +536,71 @@ describe('#78 ledger command line: open questions and the run summary', () => {
     const input = path.join(dir, 'input.json');
     await writeFile(input, JSON.stringify({}));
     assert.match((await run1(['summary-write', '--input', input])).out, /## Questions for you\n\nNone\./);
+  });
+});
+
+describe('#78 ledger command line: a review, an approval, and a thread reply are recorded and never repeated', () => {
+  useStateDir();
+
+  const perform = (args, { writes, runner }) => run(['perform', ...args], {
+    env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
+    runner,
+    refresh: async (record) => record,
+    now: () => NOW,
+  });
+  const recording = () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'https://example.com/posted/1'; };
+    runner.calls = calls;
+    return runner;
+  };
+  const approveCmd = ['--', 'gh', 'pr', 'review', '12', '--repo', 'example-org/example-app', '--approve'];
+  const requestChangesCmd = ['--', 'gh', 'pr', 'review', '12', '--repo', 'example-org/example-app', '--request-changes'];
+  const replyCmd = (commentId) => ['--', 'gh', 'api', '--method', 'POST',
+    `repos/example-org/example-app/pulls/12/comments/${commentId}/replies`, '-f', 'body=Done in abc1234'];
+  const resolveCmd = ['--', 'gh', 'api', 'graphql', '-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_kwDOabc'];
+
+  it('refuses a review or an approval with no --kind and --sha, even when its class is enabled', async () => {
+    const runner = recording();
+    for (const [writeClass, command] of [['review', requestChangesCmd], ['approval', approveCmd]]) {
+      await assert.rejects(perform(['--class', writeClass, ...command], { writes: writeClass, runner }), CliUsageError, writeClass);
+      await assert.rejects(perform(['--class', writeClass, ...PR, ...command], { writes: writeClass, runner }), /needs --kind and --sha/, `${writeClass} with a locator only`);
+    }
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('posts an approval once per head commit and records it', async () => {
+    const runner = recording();
+    const args = ['--class', 'approval', ...PR, '--kind', 'approval', '--sha', SHA, ...approveCmd];
+    assert.equal((await perform(args, { writes: 'approval', runner })).code, EXIT.OK);
+    assert.equal((await perform(args, { writes: 'approval', runner })).code, EXIT.NO);
+    assert.equal(runner.calls.length, 1);
+    assert.deepEqual(JSON.parse((await cli('show', ...PR)).stdout).comments.map((c) => c.kind), ['approval']);
+  });
+
+  it('records a thread reply under the id of the last comment, so a retry replies once and a new comment earns a new reply', async () => {
+    const runner = recording();
+    const reply = (commentId) => ['--class', 'review', ...PR, '--kind', 'thread-reply', '--sha', String(commentId), ...replyCmd(commentId)];
+    assert.equal((await perform(reply(4862672532), { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal((await perform(reply(4862672532), { writes: 'review', runner })).code, EXIT.NO, 'the retry does not reply again');
+    assert.equal((await perform(reply(4862672609), { writes: 'review', runner })).code, EXIT.OK, 'another thread');
+    assert.equal(runner.calls.length, 2);
+    const kinds = JSON.parse((await cli('show', ...PR)).stdout).comments.map((c) => `${c.kind}:${c.sha}`);
+    assert.deepEqual(kinds, ['thread-reply:4862672532', 'thread-reply:4862672609']);
+  });
+
+  it('lets the resolve-thread call run with no key, because resolving twice changes nothing', async () => {
+    const runner = recording();
+    assert.equal((await perform(['--class', 'review', ...resolveCmd], { runner })).code, EXIT.DRY_RUN);
+    assert.equal((await perform(['--class', 'review', ...resolveCmd], { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal((await perform(['--class', 'review', ...resolveCmd], { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal(runner.calls.length, 2);
+  });
+
+  it('still lets update-branch, push, and merge run without a ledger key', async () => {
+    const runner = recording();
+    const updateBranch = ['--class', 'update-branch', '--', 'gh', 'pr', 'update-branch', '12', '--repo', 'example-org/example-app'];
+    assert.equal((await perform(updateBranch, { writes: 'update-branch', runner })).code, EXIT.OK);
   });
 });
 

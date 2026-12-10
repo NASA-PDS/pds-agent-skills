@@ -22,6 +22,7 @@ export class WriteShapeError extends Error {}
 export const WRITE_CLASSES = ['comment', 'update-branch', 'push', 'review', 'approval', 'merge'];
 export const COMMENT_KINDS = [
   'stale-nudge', 'ping-author', 'review', 'approval', 'update-summary', 'icebox-notice', 'hold-notice', 'approval-pending',
+  'thread-reply',
 ];
 
 const REPO_RE = /^[\w.-]+(\/[\w.-]+)+$/;
@@ -373,6 +374,15 @@ export function assertCommandMatchesClass(writeClass, invocation) {
  * text as `-f query=...` together with `-f id=<thread id>`.
  */
 export const RESOLVE_THREAD_QUERY = 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }';
+
+/**
+ * True when the command is the resolve-thread mutation. Resolving a thread that is already resolved changes
+ * nothing, so it needs no ledger key; every other review write does.
+ */
+export function isResolveThreadInvocation(invocation) {
+  const argv = [invocation.command, ...(invocation.args ?? [])];
+  return startsWith(argv, ['gh', 'api', 'graphql']) && argv.includes(`query=${RESOLVE_THREAD_QUERY}`);
+}
 
 /** `gh api graphql` is allowed only for the resolve-thread mutation above, with a thread id. */
 function assertResolveThreadCall(argv) {

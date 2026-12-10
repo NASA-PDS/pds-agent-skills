@@ -45,7 +45,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  createWriteGate, guardMerge, postComment, stateDir, validateVerdict,
+  createWriteGate, guardMerge, isResolveThreadInvocation, postComment, stateDir, validateVerdict,
 } from './ledger.mjs';
 import { OpenQuestions, QuestionError, writeSummary } from './open-questions.mjs';
 import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
@@ -60,6 +60,8 @@ const COMMANDS = [
   'guard-merge', 'perform', 'question-add', 'question-answer', 'question-list', 'summary-write',
 ];
 const ALLOWED_EXECUTABLES = new Set(['gh', 'glab', 'git']);
+// The write classes whose writes are recorded in the ledger and so need --kind and --sha.
+const KEYED_CLASSES = new Set(['comment', 'review', 'approval']);
 const execFileAsync = promisify(execFile);
 
 /**
@@ -208,8 +210,10 @@ async function performWrite(options, tail, { env, now, runner, refresh }) {
   if (writeClass === 'push' && options['record-file'] !== undefined) record = await readRecord(options);
 
   if (options.kind === undefined) {
-    if (writeClass === 'comment') {
-      throw new CliUsageError('A comment needs --kind and --sha so it is recorded in the ledger');
+    // A comment, a review, and an approval are each recorded in the ledger, so a rerun cannot post them twice.
+    // Resolving a thread that is already resolved changes nothing, so that one call needs no key.
+    if (KEYED_CLASSES.has(writeClass) && !isResolveThreadInvocation(invocation)) {
+      throw new CliUsageError(`The ${writeClass} class needs --kind and --sha with the PR locator, so the write is recorded in the ledger and a rerun does not repeat it`);
     }
     // A locator is optional here, but when it is given the command must act on the PR it names. A `git` command
     // names no PR; there the locator only picks the record.

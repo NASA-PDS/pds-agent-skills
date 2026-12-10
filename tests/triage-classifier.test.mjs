@@ -8,7 +8,7 @@ import path from 'node:path';
 import {
   classify, parseArgs, excludeBotsGithub, excludeBotsGitlab, isInfraRepo, isReleasePr, countUnresolvedThreads,
   assertSearchComplete, SearchLimitError, TriageArgumentError, loadKeepOpen, unresolvedThreadAuthors,
-  KEEP_OPEN_EXTRA_DAYS,
+  KEEP_OPEN_EXTRA_DAYS, CliCommandError, fetchIceboxIssues, fetchIssueLabels, isMissingResourceError,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
   GITHUB_CASE_NAMES, GITHUB_SEARCH_LISTING, GITLAB_SEARCH_LISTING, SKILL_DIR, OPTIONS,
@@ -277,6 +277,51 @@ describe('#74 icebox issues', () => {
   it('does not hold a PR with no icebox issue', () => {
     assert.equal(route('approvedClean').iceboxIssues.length, 0);
     assert.equal(route('approvedClean').route, 'merge');
+  });
+});
+
+describe('#74 the icebox lookup never mistakes a failure for "no icebox label"', () => {
+  const failure = (text) => new CliCommandError(`gh api repos/example-org/example-app/issues/7 failed: ${text}`);
+  const returning = (labels) => async () => ({ labels });
+  const throwing = (error) => async () => { throw error; };
+
+  it('reads the label names, whether gh gives names or objects', async () => {
+    assert.deepEqual(await fetchIssueLabels('example-org/example-app', 7, returning([{ name: 'icebox' }, 'bug'])), ['icebox', 'bug']);
+    assert.deepEqual(await fetchIssueLabels('example-org/example-app', 7, returning(undefined)), []);
+  });
+
+  it('treats an issue that does not exist or that the token cannot see as having no labels', async () => {
+    for (const text of ['gh: Not Found (HTTP 404)', 'gh: Gone (HTTP 410)']) {
+      assert.equal(isMissingResourceError(failure(text)), true, text);
+      assert.deepEqual(await fetchIssueLabels('example-org/example-app', 7, throwing(failure(text))), []);
+    }
+  });
+
+  it('fails the lookup on an outage, a rate limit, or a permission error, instead of reporting no labels', async () => {
+    for (const text of ['gh: Bad Gateway (HTTP 502)', 'gh: API rate limit exceeded (HTTP 403)', 'gh: Resource not accessible (HTTP 403)', 'connection reset']) {
+      assert.equal(isMissingResourceError(failure(text)), false, text);
+      await assert.rejects(fetchIssueLabels('example-org/example-app', 7, throwing(failure(text))), CliCommandError, text);
+    }
+    await assert.rejects(fetchIssueLabels('example-org/example-app', 7, throwing(new TypeError('bug'))), TypeError);
+  });
+
+  it('names the icebox issues among several linked issues, using each issue\'s own repository', async () => {
+    const asked = [];
+    const api = async (args) => {
+      asked.push(args[1]);
+      return { labels: args[1].endsWith('/7') ? [{ name: 'Icebox' }] : [{ name: 'bug' }] };
+    };
+    const refs = [{ number: 7 }, { number: 8, repository: { nameWithOwner: 'example-org/other-app' } }];
+    assert.deepEqual(await fetchIceboxIssues('example-org/example-app', refs, api), ['example-org/example-app#7']);
+    assert.deepEqual(asked.sort(), ['repos/example-org/example-app/issues/7', 'repos/example-org/other-app/issues/8']);
+  });
+
+  it('lets a failed lookup for any linked issue fail the whole PR lookup, so the PR is reported as an error', async () => {
+    const api = async (args) => {
+      if (args[1].endsWith('/8')) throw failure('gh: Bad Gateway (HTTP 502)');
+      return { labels: [] };
+    };
+    await assert.rejects(fetchIceboxIssues('example-org/example-app', [{ number: 7 }, { number: 8 }], api), CliCommandError);
   });
 });
 
