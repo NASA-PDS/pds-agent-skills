@@ -45,7 +45,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  createWriteGate, guardMerge, isResolveThreadInvocation, postComment, stateDir, validateVerdict,
+  createWriteGate, guardMerge, isResolveThreadInvocation, postComment, resolveThreadId, stateDir, validateVerdict,
 } from './ledger.mjs';
 import { OpenQuestions, QuestionError, writeSummary } from './open-questions.mjs';
 import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
@@ -186,8 +186,32 @@ function describeOutcome(outcome, writeClass, invocation) {
   return { code: EXIT.OK, out: String(outcome.result ?? '').trim() };
 }
 
+const THREAD_OWNER_QUERY = 'query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { pullRequest { number repository { nameWithOwner } } } } }';
+
+/** The pull request a review thread belongs to, read from GitHub. */
+async function ownerOfThread(threadId) {
+  try {
+    const { stdout } = await execFileAsync('gh', ['api', 'graphql', '-f', `query=${THREAD_OWNER_QUERY}`, '-f', `id=${threadId}`],
+      { maxBuffer: 1024 * 1024 });
+    const pr = JSON.parse(stdout).data?.node?.pullRequest;
+    return pr ? { repo: pr.repository.nameWithOwner, number: pr.number } : null;
+  } catch (err) {
+    throw new WriteCommandError(`Could not read which pull request thread ${threadId} belongs to: ${err.stderr || err.message}`);
+  }
+}
+
+/** Throw unless the thread the command resolves belongs to the PR the locator names. */
+async function assertThreadBelongsToPr(invocation, locator, threadOwner) {
+  const threadId = resolveThreadId(invocation);
+  const owner = await threadOwner(threadId);
+  if (!owner || owner.repo.toLowerCase() !== locator.repo.toLowerCase() || owner.number !== locator.number) {
+    const found = owner ? `${owner.repo}#${owner.number}` : 'no pull request';
+    throw new WriteShapeError(`Thread ${threadId} belongs to ${found}, not ${locator.repo}#${locator.number}`);
+  }
+}
+
 /** Run one write through the gate: dry run unless its class is enabled, deduplicated when it is a comment. */
-async function performWrite(options, tail, { env, now, runner, refresh }) {
+async function performWrite(options, tail, { env, now, runner, refresh, threadOwner }) {
   need(options, 'class');
   if (tail.length === 0) throw new CliUsageError('Give the command to run after `--`');
   if (!ALLOWED_EXECUTABLES.has(tail[0])) {
@@ -210,14 +234,23 @@ async function performWrite(options, tail, { env, now, runner, refresh }) {
   if (writeClass === 'push' && options['record-file'] !== undefined) record = await readRecord(options);
 
   if (options.kind === undefined) {
+    const resolvingThread = isResolveThreadInvocation(invocation);
     // A comment, a review, and an approval are each recorded in the ledger, so a rerun cannot post them twice.
     // Resolving a thread that is already resolved changes nothing, so that one call needs no key.
-    if (KEYED_CLASSES.has(writeClass) && !isResolveThreadInvocation(invocation)) {
+    if (KEYED_CLASSES.has(writeClass) && !resolvingThread) {
       throw new CliUsageError(`The ${writeClass} class needs --kind and --sha with the PR locator, so the write is recorded in the ledger and a rerun does not repeat it`);
     }
-    // A locator is optional here, but when it is given the command must act on the PR it names. A `git` command
-    // names no PR; there the locator only picks the record.
-    if (invocation.command !== 'git' && (options.repo !== undefined || options.number !== undefined)) {
+    // These two have no other proof of which PR they act on, so the locator is required: a branch update must
+    // target the PR being processed, and a thread must belong to it.
+    const locatorRequired = writeClass === 'update-branch' || resolvingThread;
+    if (resolvingThread) {
+      const locator = prLocator(options);
+      if (locator.provider !== 'github') throw new CliUsageError('Resolving a review thread is a GitHub write: use --provider github');
+      // The lookup reads from the network, so a dry run (which reads nothing) skips it.
+      if (enabled.includes(writeClass)) await assertThreadBelongsToPr(invocation, locator, threadOwner);
+    } else if (invocation.command !== 'git' && (locatorRequired || options.repo !== undefined || options.number !== undefined)) {
+      // The command must act on the PR the locator names. A `git` command names no PR; there the locator only
+      // picks the record.
       assertTargetMatches(invocation, prLocator(options), { gitlabHost });
     }
     return describeOutcome(await gate.perform(writeClass, invocation, record), writeClass, invocation);
@@ -275,7 +308,7 @@ async function runQuestionCommand(command, options, { env, now }) {
  * @param {{env?: object, now?: () => number}} [context]
  */
 export async function run(argv, {
-  env = process.env, now = () => Date.now(), runner = execRunner, refresh = refreshRecord,
+  env = process.env, now = () => Date.now(), runner = execRunner, refresh = refreshRecord, threadOwner = ownerOfThread,
 } = {}) {
   const { command, options, tail } = parseArgv(argv);
 
@@ -285,7 +318,7 @@ export async function run(argv, {
     return { code: EXIT.OK, out: 'merge allowed' };
   }
 
-  if (command === 'perform') return performWrite(options, tail, { env, now, runner, refresh });
+  if (command === 'perform') return performWrite(options, tail, { env, now, runner, refresh, threadOwner });
 
   if (['question-add', 'question-answer', 'question-list', 'summary-write'].includes(command)) {
     return runQuestionCommand(command, options, { env, now });

@@ -384,6 +384,12 @@ export function isResolveThreadInvocation(invocation) {
   return startsWith(argv, ['gh', 'api', 'graphql']) && argv.includes(`query=${RESOLVE_THREAD_QUERY}`);
 }
 
+/** The thread id a resolve-thread invocation passes (`-f id=<thread id>`), or null when it has none. */
+export function resolveThreadId(invocation) {
+  const arg = (invocation.args ?? []).find((a) => /^id=\S+$/.test(a));
+  return arg === undefined ? null : arg.slice('id='.length);
+}
+
 /** `gh api graphql` is allowed only for the resolve-thread mutation above, with a thread id. */
 function assertResolveThreadCall(argv) {
   const queries = argv.filter((a) => a.startsWith('query='));
@@ -454,13 +460,24 @@ const EXECUTABLE_BY_PROVIDER = { github: 'gh', gitlab: 'glab' };
 const PUBLIC_HOSTS = ['github.com'];
 
 /**
- * A repository as `owner/name`: lower case, without a scheme or `.git`, and without a host prefix. Only
- * github.com and the configured GitLab host are recognized as hosts; any other prefix stays part of the
- * path, so it can never be mistaken for the ledger's repository.
+ * The host prefixes a repository may carry. Each provider accepts only its own: github.com for GitHub and the
+ * configured host for GitLab, so a GitLab locator never accepts a `github.com/...` path as the same repository.
+ * Without a provider, both are accepted.
  */
-function normalizeRepo(repo, gitlabHost) {
+function hostsFor(provider, gitlabHost) {
+  const gitlab = gitlabHost ? [gitlabHost.toLowerCase()] : [];
+  if (provider === 'github') return PUBLIC_HOSTS;
+  if (provider === 'gitlab') return gitlab;
+  return [...PUBLIC_HOSTS, ...gitlab];
+}
+
+/**
+ * A repository as `owner/name`: lower case, without a scheme or `.git`, and without one of the given host
+ * prefixes. Any other prefix stays part of the path, so it can never be mistaken for the ledger's repository.
+ */
+function normalizeRepo(repo, hosts) {
   const value = String(repo).toLowerCase().replace(/^https?:\/\//, '').replace(/\.git$/, '');
-  const host = [...PUBLIC_HOSTS, gitlabHost?.toLowerCase()].find((h) => h && value.startsWith(`${h}/`));
+  const host = hosts.find((h) => value.startsWith(`${h}/`));
   return host ? value.slice(host.length + 1) : value;
 }
 
@@ -493,7 +510,8 @@ export function assertTargetMatches(invocation, locator, { gitlabHost } = {}) {
   }
   const target = commandTarget([invocation.command, ...(invocation.args ?? [])]);
   if (!target) throw new WriteShapeError('The command must name the pull request it acts on, with its repository and number');
-  const sameRepo = normalizeRepo(target.repo, gitlabHost) === normalizeRepo(locator.repo, gitlabHost);
+  const hosts = hostsFor(locator.provider, gitlabHost);
+  const sameRepo = normalizeRepo(target.repo, hosts) === normalizeRepo(locator.repo, hosts);
   if (!sameRepo || target.number !== Number(locator.number)) {
     throw new WriteShapeError(`The command acts on ${target.repo}#${target.number}, not ${locator.repo}#${locator.number}`);
   }

@@ -366,10 +366,13 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   useStateDir();
 
   const mergeCmd = ['--', 'gh', 'pr', 'merge', '12', '--repo', 'example-org/example-app', '--squash'];
-  const perform = (args, { writes, runner = async () => 'ok', refresh = async (record) => record } = {}) => run(['perform', ...args], {
+  const perform = (args, {
+    writes, runner = async () => 'ok', refresh = async (record) => record, threadOwner = async () => ({ repo: 'example-org/example-app', number: 12 }),
+  } = {}) => run(['perform', ...args], {
     env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
     runner,
     refresh,
+    threadOwner,
     now: () => NOW,
   });
   const verdictFile = async (extra = {}) => {
@@ -448,11 +451,11 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
     const calls = [];
     const runner = async (invocation) => { calls.push(invocation); return '{"data":{}}'; };
     const resolve = ['--', 'gh', 'api', 'graphql', '-f', `query=${RESOLVE_THREAD_QUERY}`, '-f', 'id=PRRT_kwDOabc'];
-    assert.equal((await perform(['--class', 'review', ...resolve], { runner })).code, EXIT.DRY_RUN);
-    assert.equal((await perform(['--class', 'review', ...resolve], { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal((await perform(['--class', 'review', ...PR, ...resolve], { runner })).code, EXIT.DRY_RUN);
+    assert.equal((await perform(['--class', 'review', ...PR, ...resolve], { writes: 'review', runner })).code, EXIT.OK);
     await assert.rejects(perform(['--class', 'review', ...PR, '--kind', 'review', '--sha', SHA, '--', 'gh', 'api', 'graphql', '-f', 'query=query { viewer { login } }', '-f', 'id=x'],
       { writes: 'review', runner }), WriteShapeError);
-    await assert.rejects(perform(['--class', 'approval', ...resolve], { writes: 'approval', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'approval', ...PR, ...resolve], { writes: 'approval', runner }), WriteShapeError);
     assert.equal(calls.length, 1);
   });
 
@@ -542,10 +545,11 @@ describe('#78 ledger command line: open questions and the run summary', () => {
 describe('#78 ledger command line: a review, an approval, and a thread reply are recorded and never repeated', () => {
   useStateDir();
 
-  const perform = (args, { writes, runner }) => run(['perform', ...args], {
+  const perform = (args, { writes, runner, threadOwner = async () => ({ repo: 'example-org/example-app', number: 12 }) }) => run(['perform', ...args], {
     env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
     runner,
     refresh: async (record) => record,
+    threadOwner,
     now: () => NOW,
   });
   const recording = () => {
@@ -591,16 +595,54 @@ describe('#78 ledger command line: a review, an approval, and a thread reply are
 
   it('lets the resolve-thread call run with no key, because resolving twice changes nothing', async () => {
     const runner = recording();
-    assert.equal((await perform(['--class', 'review', ...resolveCmd], { runner })).code, EXIT.DRY_RUN);
-    assert.equal((await perform(['--class', 'review', ...resolveCmd], { writes: 'review', runner })).code, EXIT.OK);
-    assert.equal((await perform(['--class', 'review', ...resolveCmd], { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal((await perform(['--class', 'review', ...PR, ...resolveCmd], { runner })).code, EXIT.DRY_RUN);
+    assert.equal((await perform(['--class', 'review', ...PR, ...resolveCmd], { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal((await perform(['--class', 'review', ...PR, ...resolveCmd], { writes: 'review', runner })).code, EXIT.OK);
     assert.equal(runner.calls.length, 2);
   });
 
-  it('still lets update-branch, push, and merge run without a ledger key', async () => {
+  it('resolves a thread only on the PR it belongs to: the locator is required and the owner is looked up', async () => {
     const runner = recording();
-    const updateBranch = ['--class', 'update-branch', '--', 'gh', 'pr', 'update-branch', '12', '--repo', 'example-org/example-app'];
-    assert.equal((await perform(updateBranch, { writes: 'update-branch', runner })).code, EXIT.OK);
+    const looked = [];
+    const ownedBy = (repo, number) => async (id) => { looked.push(id); return { repo, number }; };
+    await assert.rejects(perform(['--class', 'review', ...resolveCmd], { writes: 'review', runner }), /--provider is required/);
+    await assert.rejects(perform(['--class', 'review', '--provider', 'gitlab', '--repo', 'example-org/example-app', '--number', '12', ...resolveCmd],
+      { writes: 'review', runner }), /GitHub write/);
+    await assert.rejects(perform(['--class', 'review', ...PR, ...resolveCmd], { writes: 'review', runner, threadOwner: ownedBy('example-org/other-app', 12) }),
+      /belongs to example-org\/other-app#12, not example-org\/example-app#12/);
+    await assert.rejects(perform(['--class', 'review', ...PR, ...resolveCmd], { writes: 'review', runner, threadOwner: ownedBy('example-org/example-app', 99) }),
+      /belongs to example-org\/example-app#99/);
+    await assert.rejects(perform(['--class', 'review', ...PR, ...resolveCmd], { writes: 'review', runner, threadOwner: async () => null }),
+      /belongs to no pull request/);
+    assert.equal(runner.calls.length, 0, 'a thread of another PR is never resolved');
+    assert.deepEqual(looked, ['PRRT_kwDOabc', 'PRRT_kwDOabc']);
+    assert.equal((await perform(['--class', 'review', ...PR, ...resolveCmd], { writes: 'review', runner, threadOwner: ownedBy('Example-Org/Example-App', 12) })).code, EXIT.OK);
+    assert.equal(runner.calls.length, 1);
+  });
+
+  it('reads nothing from the network to check a thread in a dry run', async () => {
+    const runner = recording();
+    const threadOwner = async () => { throw new Error('the dry run must not look the thread up'); };
+    assert.equal((await perform(['--class', 'review', ...PR, ...resolveCmd], { runner, threadOwner })).code, EXIT.DRY_RUN);
+  });
+
+  it('requires the PR locator for update-branch and checks the command acts on that PR', async () => {
+    const runner = recording();
+    const updateBranch = (number) => ['--', 'gh', 'pr', 'update-branch', String(number), '--repo', 'example-org/example-app'];
+    await assert.rejects(perform(['--class', 'update-branch', ...updateBranch(12)], { writes: 'update-branch', runner }), /--provider is required/);
+    await assert.rejects(perform(['--class', 'update-branch', ...PR, ...updateBranch(99)], { writes: 'update-branch', runner }), WriteShapeError);
+    await assert.rejects(perform(['--class', 'update-branch', ...PR, '--', 'gh', 'pr', 'update-branch', '12', '--repo', 'example-org/other-app'],
+      { writes: 'update-branch', runner }), WriteShapeError);
+    assert.equal(runner.calls.length, 0);
+    assert.equal((await perform(['--class', 'update-branch', ...PR, ...updateBranch(12)], { writes: 'update-branch', runner })).code, EXIT.OK);
+    assert.equal(runner.calls.length, 1);
+  });
+
+  it('still lets push and merge run without a ledger key', async () => {
+    const runner = recording();
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const push = ['--class', 'push', '--record-file', file, ...PR, '--', 'git', 'push', 'origin', 'feature/retry-backoff'];
+    assert.equal((await perform(push, { writes: 'push', runner })).code, EXIT.OK);
   });
 });
 

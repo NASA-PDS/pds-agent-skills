@@ -606,6 +606,22 @@ describe('#78 a command runs only for the provider the locator names', () => {
     assert.throws(() => target('glab', ['mr', 'note', '12', '-R', REPO, '-m', 'x'], 'github'), WriteShapeError);
   });
 
+  it('accepts a host prefix only for the locator\'s own provider', () => {
+    const host = 'git.example.com';
+    const targetRepo = (command, repoArg, provider, flag = '--repo') => assertTargetMatches(
+      { command, args: ['pr', 'comment', '12', flag, repoArg] }, { provider, repo: REPO, number: 12 }, { gitlabHost: host });
+    // GitHub: github.com is its host; the GitLab host is not.
+    assert.doesNotThrow(() => targetRepo('gh', `github.com/${REPO}`, 'github'));
+    assert.throws(() => targetRepo('gh', `${host}/${REPO}`, 'github'), WriteShapeError);
+    // GitLab: only the configured host; github.com is part of the path, so it is another repository.
+    const gitlab = (repoArg) => assertTargetMatches({ command: 'glab', args: ['mr', 'note', '12', '-R', repoArg] },
+      { provider: 'gitlab', repo: REPO, number: 12 }, { gitlabHost: host });
+    assert.doesNotThrow(() => gitlab(`${host}/${REPO}`));
+    assert.doesNotThrow(() => gitlab(REPO));
+    assert.throws(() => gitlab(`github.com/${REPO}`), WriteShapeError, 'a github.com path for a GitLab locator');
+    assert.throws(() => gitlab(`https://github.com/${REPO}.git`), WriteShapeError);
+  });
+
   it('keeps the old behaviour when a locator names no provider', () => {
     assert.doesNotThrow(() => assertTargetMatches({ command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO] }, { repo: REPO, number: 12 }));
   });

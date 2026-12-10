@@ -310,6 +310,16 @@ describe('#75 review conversations, approvals, and holds are written into the st
     assert.match(read(SKILL_DIR, 'SKILL.md'), /a review, and an approval each need `--kind` and `--sha`/);
   });
 
+  it('gives the updater\'s branch update and thread resolve the PR locator the CLI now requires', () => {
+    const update = agentText('pr-update');
+    assert.match(update, /perform --class update-branch --provider github --repo "\$REPO" --number "\$PR_NUMBER" -- gh pr update-branch/);
+    assert.match(update, /perform --class review --provider github --repo "\$REPO" --number "\$PR_NUMBER" -- gh api graphql/);
+    assert.match(update, /refuses a thread of any other PR/);
+    const skill = read(SKILL_DIR, 'SKILL.md');
+    assert.match(skill, /`update-branch` requires the PR locator as well/);
+    assert.match(skill, /A repository may carry a host prefix only for the locator's own provider/);
+  });
+
   it('gives every push and merge example the record file and the PR locator', () => {
     for (const [name, pattern] of [['pr-update', /perform --class push[^\n]*/], ['pr-triage', /perform --class merge[^\n]*/], ['pr-review', /perform --class merge[^\n]*/]]) {
       const example = agentText(name).match(pattern)?.[0];
