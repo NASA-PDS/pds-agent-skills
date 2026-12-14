@@ -193,7 +193,7 @@ products:
       - cosmo-sign
       - notification-service
       - pds-cds-infra
-      - terra-wrangler
+      - pds-dev-handbook
       - blockinator
       - pdc-tenant-infra
 

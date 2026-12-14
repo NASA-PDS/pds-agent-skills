@@ -245,7 +245,7 @@
                   "name": "pull_request_template.md",
                   "type": "file",
                   "path": "resources/templates/pull_request_template.md",
-                  "size": 4764
+                  "size": 4755
                 }
               ],
               "fileCount": 2
@@ -403,7 +403,7 @@
           "name": "pds-products.yaml",
           "type": "file",
           "path": "pds-products.yaml",
-          "size": 10607
+          "size": 10609
         }
       ],
       "fileCount": 2
@@ -682,13 +682,13 @@
           "name": "SKILL.md",
           "type": "file",
           "path": "SKILL.md",
-          "size": 5594
+          "size": 5600
         },
         {
           "name": "TERRAFORM_GUIDELINES.md",
           "type": "file",
           "path": "TERRAFORM_GUIDELINES.md",
-          "size": 14801
+          "size": 14807
         },
         {
           "name": "scripts",
