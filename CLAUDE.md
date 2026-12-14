@@ -36,7 +36,7 @@ description: Brief description triggering the skill
 ### Plugin Architecture
 
 **Marketplace:** `pds-agent-skills`
-**Location:** All skills in `static/marketplace/skills/` directory
+**Location:** All skills in `static/marketplace/skills/` directory; agents in `static/marketplace/agents/` (one `AGENT.md` per agent)
 
 #### Plugin 1: pds-agent-skills
 
@@ -158,6 +158,23 @@ Monthly status review of Release Themes on a build's GitHub Project (for example
 `analyzing-theme-schedule` also ships `scripts/build-review-report.mjs`, which merges the per-theme verdict files into the report.
 
 Shared: `shared-resources/sprint-schedule.mjs` + `pds-sprint-schedule.csv` (PDS EN sprint calendar, extended past the last CSV row; tests in `test-sprint-schedule.mjs`).
+
+#### PR swarm (skill plus agents)
+
+Works the open pull request queue on GitHub and the PDS GitLab. The skill is in `static/marketplace/skills/`; the agents are in `static/marketplace/agents/<name>/AGENT.md` and are registered under the `agents` array of `static/data/registry.json`. The swarm installs as one plugin, `pr-swarm`, declared in the registry's `bundles` array: it lists its `skills` and `agents`, and the generator emits a single plugin entry with `skills: ./skills/<name>` and `agents: ./agents/<name>/AGENT.md` (Claude Code requires a `.md` path). Entries with `bundled_in` stay on the website and in the zips but are not listed as separate plugins. A bundle member without `bundled_in` (`terraform-conventions`, which is also used outside the swarm) stays installable on its own and is also part of the bundle. Install with `/plugin install pr-swarm --marketplace NASA-PDS/pds-agent-skills`. `dependencies` in the registry lists what an agent needs and is not copied to `marketplace.json`.
+
+**14. triaging-open-prs** - Read-only triage of open, non-bot PRs and MRs into routes (merge, review, update, update-branch, request-changes, ping-author, nudge-draft, hold, escalate-human, skip, error)
+- Helper script: `scripts/triage-prs.mjs`; flags `--me`, `--me-gitlab`, `--stale-days`, `--no-gitlab`, `--out`, `--keep-open-file`; GitLab host from `--gitlab-host` or `PR_SWARM_GITLAB_HOST`
+- Review conversations: every Copilot or developer thread must be resolved by a fix, or a rationale then resolve, before a merge (standard R1); a PR with an open one is in "Request changes". The swarm approves, including an approved PR blocked on a required review, only when certain, and otherwise comments that it will wait for a human approval
+- Held PRs: a PR on an `icebox` issue is held with one comment asking for the ticket to be updated; the verifier verdict `hold` covers a PR waiting on an external release
+- The manager writes `summary-<UTC timestamp>.md` and keeps `open-questions.json` in the state directory, so open questions keep their numbers across runs (`scripts/open-questions.mjs`)
+- `SKILL.md` is the contract shared by the agents: routes, merge gate, approval rules, review/update loop (2 round trips), draft nudge, per-PR ledger under `PR_SWARM_STATE_DIR`
+- `standards.md` is the versioned PR/commit standards checklist read by `pr-verifier`; a draft expected to move to the PDS development guidelines repository
+- Never bypasses branch protection; release PRs, infrastructure repositories, and all GitLab merges escalate to the user; dry run is the default
+
+**Agents** (run `claude --agent pr-triage`; subagents cannot start subagents, so the orchestrator must be the main-thread agent): `pr-triage` (orchestrator), `pr-review` (code-review skill, assess and submit modes), `pr-verifier` (issue match, test evidence, standards; read-only), `pr-update` (fixes in an isolated worktree), `pr-team-manager` (audits and answers, escalates numbered questions to the user)
+
+**Tests:** `npm test` runs `node --test tests/*.test.mjs` (Node 18 or newer, no dependencies), and `.github/workflows/tests.yml` runs it on every pull request. Each test group is named for the issue whose acceptance criteria it checks: #74 triage classifier and merge gate, #75 agent definition and `standards.md` lint, #76 bundle generation, #78 ledger, write gating, and its command line (`scripts/ledger.mjs`, `scripts/ledger-cli.mjs`), #79 nudge window (`scripts/nudge-window.mjs`). Fixtures in `tests/fixtures/` are sanitized `gh` and `glab` payloads with placeholder names and hosts. Add a test with each change to a merge-gate rule, the ledger, the generator, or an agent reference.
 
 **Note:** Additional experimental/deprecated skills may be found in `backup/` directory.
 
