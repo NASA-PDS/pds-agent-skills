@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **terraform-conventions**, **generating-accomplishments** and **creating-pds-pull-requests** refer to the guidelines repository as `NASA-PDS/pds-dev-handbook`
+  - The skill and its bundled guidelines name `pds-dev-handbook` as the canonical copy
+  - The embedded `pds-products.yaml` lists `pds-dev-handbook` under the same product
+  - The Terraform reviewer section of the PR template points at `NASA-PDS/pds-dev-handbook`
 - **dependabot-alerts-exporting** and **sonarcloud-security-exporting** now skip repositories that belong to a product marked `ignore: true` in `NASA-PDS/.github` `conf/pds-products.yaml` (forks, other nodes' tools, ops noise) for the `nasa-pds` organization
   - The skipped repositories are listed in the console output; the Dependabot export also records `ignoredRepositories` and `unmappedRepositories` (repos in no product, scanned anyway) in `exportMetadata`
   - `--include-ignored` exports them anyway; `--repo` / `--project` always honor an explicitly named repository

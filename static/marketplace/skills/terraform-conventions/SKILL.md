@@ -5,7 +5,7 @@ description: Use whenever writing, editing, or reviewing Terraform (.tf/.hcl fil
 
 # PDS/PDC Terraform Conventions
 
-You are working in a repository that follows PDS/PDC's org-wide Terraform Development Guidelines. Full text with rationale, citations, and code examples: `TERRAFORM_GUIDELINES.md` (co-located with this skill; the canonical copy lives in `NASA-PDS/tf-sheriff`) — read it if you need the "why" behind a rule or a full code example.
+You are working in a repository that follows PDS/PDC's org-wide Terraform Development Guidelines. Full text with rationale, citations, and code examples: `TERRAFORM_GUIDELINES.md` (co-located with this skill; the canonical copy lives in `NASA-PDS/pds-dev-handbook`) — read it if you need the "why" behind a rule or a full code example.
 
 ## Before writing or editing any Terraform
 
