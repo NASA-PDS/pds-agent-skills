@@ -626,10 +626,31 @@ After creating the issue:
 3. If a sub-issue relationship was created, confirm the parent-child link
 4. Remind user that internal sections (Engineering Details, I&T) will be filled by the PDS engineering team
 
+### 6. Triage an Existing Issue
+
+When the user asks to triage an existing issue (for example "triage the ticket, severity is s.low"), apply the triage decision and clear the `needs:triage` label in the same step.
+
+1. Confirm the severity label exists in the repository. Severity labels are `s.low`, `s.medium` and `s.high`:
+   ```bash
+   gh label list --repo NASA-PDS/<repo-name> --search "s."
+   ```
+2. Add the severity label and any other planning labels the user gave (build `B<number>`, `sprint-backlog`):
+   ```bash
+   gh issue edit <issue-number> --repo NASA-PDS/<repo-name> --add-label "<severity-label>"
+   ```
+3. Remove the `needs:triage` label, because the issue is now triaged:
+   ```bash
+   gh issue edit <issue-number> --repo NASA-PDS/<repo-name> --remove-label "needs:triage"
+   ```
+4. Confirm to the user which labels were added and removed.
+
+Do not ask a separate question about removing `needs:triage`; triaging an issue always clears it. If the user gives no severity, ask for one before removing the label.
+
 ## Important Notes
 
 - **All issues are added to project NASA-PDS/6** (PDS Engineering portfolio backlog)
 - **Default assignee is jordanpadams** for triage (configurable via `PDS_ISSUE_ASSIGNEE` environment variable)
+- **Triaging removes `needs:triage`** - when triaging an existing issue, add the severity label and remove `needs:triage` (Section 6)
 - **Leave internal sections blank** - "Engineering Details" and "Integration & Test" fields are filled by the PDS engineering team after triage
 - **Skip optional fields** unless user explicitly provides information
 - **Ask before drafting, approve before creating** - clarify gaps (Section 1a) and get explicit approval of the draft (Section 2a); Tasks skip the approval step
