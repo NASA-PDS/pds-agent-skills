@@ -634,9 +634,13 @@ When the user asks to triage an existing issue (for example "triage the ticket, 
    ```bash
    gh label list --repo NASA-PDS/<repo-name> --search "s."
    ```
-2. Add the severity label and any other planning labels the user gave (build `B<number>`, `sprint-backlog`):
+2. Add the severity label:
    ```bash
    gh issue edit <issue-number> --repo NASA-PDS/<repo-name> --add-label "<severity-label>"
+   ```
+   For each planning label the user gave (build `B<number>`, `sprint-backlog`), run:
+   ```bash
+   gh issue edit <issue-number> --repo NASA-PDS/<repo-name> --add-label "<planning-label>"
    ```
 3. Remove the `needs:triage` label, because the issue is now triaged:
    ```bash
