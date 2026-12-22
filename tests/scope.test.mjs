@@ -12,7 +12,7 @@ import {
 import {
   PRODUCTS_CACHE_TTL_MS, SCOPE, ScopeError, loadScopeConfig, repoName, scopeFrom, scopeOf,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/scope.mjs';
-import { OPTIONS, PRODUCTS_FIXTURE, githubRecord } from './helpers.mjs';
+import { OPTIONS, OWN, PRODUCTS_FIXTURE, githubRecord } from './helpers.mjs';
 
 const REPO = 'example-org/example-app';
 const SHA = '1111111111111111111111111111111111111111';
@@ -246,7 +246,7 @@ describe('#74 a write to a repository that is not ours is refused, in a dry run 
   });
 
   it('refuses guard-merge for a record whose repository is not ours', async () => {
-    const record = { ...classify(githubRecord('approvedClean', 'example-org/example-node-tool'), OPTIONS), verifierVerdict: 'pass' };
+    const record = { ...classify(githubRecord('approvedClean', 'example-org/example-node-tool'), OWN), verifierVerdict: 'pass' };
     record.verifierHead = record.head;
     const file = path.join(dir, 'record.json');
     await writeFile(file, JSON.stringify(record));

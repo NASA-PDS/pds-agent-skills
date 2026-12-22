@@ -41,3 +41,5 @@ export function gitlabRecord({ mr = {}, detail = {}, approvals = {} } = {}) {
 }
 
 export const OPTIONS = { me: 'me-user', meGitlab: 'me-gitlab-user', staleDays: 14, now: NOW };
+/** Triage options for a run by the author of the fixture PRs, so the records are the user's own (`mine: true`). */
+export const OWN = { ...OPTIONS, me: 'alice-dev' };

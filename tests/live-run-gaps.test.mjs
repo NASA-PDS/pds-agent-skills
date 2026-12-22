@@ -7,7 +7,7 @@ import { CliUsageError, EXIT, run } from '../static/marketplace/skills/triaging-
 import { LedgerError, validateVerdict } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
-  AGENTS_DIR, NOW, OPTIONS, PRODUCTS_FIXTURE, SKILL_DIR, githubRecord,
+  AGENTS_DIR, NOW, OPTIONS, OWN, PRODUCTS_FIXTURE, SKILL_DIR, githubRecord,
 } from './helpers.mjs';
 
 const REPO = 'example-org/example-app';
@@ -85,8 +85,8 @@ describe('#74 get-record reads one PR\'s record from the triage output file', ()
   };
 
   it('prints the record of the PR the locator names', async () => {
-    const mine = classify(githubRecord('approvedClean'), OPTIONS);
-    const other = { ...classify(githubRecord('approvedBlocked'), OPTIONS), number: 99 };
+    const mine = classify(githubRecord('approvedClean'), OWN);
+    const other = { ...classify(githubRecord('approvedBlocked'), OWN), number: 99 };
     const file = await wrapper(other, mine);
     const result = await run(['get-record', '--record-file', file, ...PR], ctx);
     assert.equal(result.code, EXIT.OK);
@@ -98,12 +98,12 @@ describe('#74 get-record reads one PR\'s record from the triage output file', ()
 
   it('prints a file that is already one record as it is, with no locator', async () => {
     const file = path.join(dir, 'record.json');
-    await writeFile(file, JSON.stringify(classify(githubRecord('approvedClean'), OPTIONS)));
+    await writeFile(file, JSON.stringify(classify(githubRecord('approvedClean'), OWN)));
     assert.equal(JSON.parse((await run(['get-record', '--record-file', file], ctx)).out).number, 12);
   });
 
   it('says so when the file has no record for the PR, needs the locator for a triage file, and needs a readable file', async () => {
-    const file = await wrapper(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await wrapper(classify(githubRecord('approvedClean'), OWN));
     await assert.rejects(run(['get-record', '--record-file', file, '--provider', 'github', '--repo', REPO, '--number', '77'], ctx), /no record for example-org\/example-app#77/);
     await assert.rejects(run(['get-record', '--record-file', file], ctx), /--provider is required/);
     await assert.rejects(run(['get-record', '--record-file', path.join(dir, 'missing.json'), ...PR], ctx), CliUsageError);
@@ -129,10 +129,10 @@ describe('#75 the verdict file may carry notes', () => {
   });
 
   it('still merges with a verdict file that carries notes', async () => {
-    const record = { ...classify(githubRecord('approvedClean'), OPTIONS), verifierVerdict: 'pass', verifierHead: SHA };
+    const record = { ...classify(githubRecord('approvedClean'), OWN), verifierVerdict: 'pass', verifierHead: SHA };
     const recordFile = path.join(dir, 'record.json');
     const verdictFile = path.join(dir, 'verdict.json');
-    await writeFile(recordFile, JSON.stringify(classify(githubRecord('approvedClean'), OPTIONS)));
+    await writeFile(recordFile, JSON.stringify(classify(githubRecord('approvedClean'), OWN)));
     await writeFile(verdictFile, JSON.stringify(verdict({ notes: 'a caveat' })));
     const merge = ['guard-merge', '--record-file', recordFile, '--verdict-file', verdictFile, '--', 'gh', 'pr', 'merge', String(record.number), '--repo', REPO, '--squash'];
     const result = await run(merge, { env: { PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE } });

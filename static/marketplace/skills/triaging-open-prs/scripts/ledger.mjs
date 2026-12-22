@@ -16,6 +16,11 @@ import { isInfraRepo, isReleasePr } from './triage-prs.mjs';
 
 export class LedgerError extends Error {}
 export class MergeGuardError extends Error {}
+/**
+ * A merge of another author's PR was asked for, but the user did not start the run with PR_SWARM_MERGE_OTHERS=1.
+ * It is a refusal of its own kind (exit code 15), not a failed check: the PR may be fine, and merging it is the user's call.
+ */
+export class MergeNeedsOptInError extends MergeGuardError {}
 export class UnknownWriteClassError extends Error {}
 export class WriteShapeError extends Error {}
 
@@ -255,11 +260,34 @@ export function validateVerdict(record) {
 }
 
 /**
+ * Whether the user started the run with merging of other authors' PRs turned on: `PR_SWARM_MERGE_OTHERS=1`, exactly.
+ * The user sets it when starting the swarm, like PR_SWARM_WRITES; an agent never sets or changes it.
+ */
+export function mergeOthersEnabled(env = process.env) {
+  return env.PR_SWARM_MERGE_OTHERS === '1';
+}
+
+/**
+ * Throw unless the swarm may merge this PR. The user's own PRs follow the usual gate. Another author's PR is merged
+ * only when the user turned that on at the start of the run; the swarm may approve it either way. A record that does
+ * not say whose PR it is counts as another author's.
+ * @param {{mine?: boolean, repo?: string, number?: number}} record the PR's triage record
+ * @param {boolean} mergeOthers the opt-in
+ */
+export function assertMergeAllowedForAuthor(record, mergeOthers) {
+  if (record.mine === true || mergeOthers) return;
+  throw new MergeNeedsOptInError(
+    `A merge of another author's PR (${record.repo}#${record.number}) needs PR_SWARM_MERGE_OTHERS=1 at the start of the run; `
+    + 'the PR is approved at most, and the merge is left to the user');
+}
+
+/**
  * Throw unless this invocation is allowed to merge this record.
  * @param {{command: string, args: string[]}} invocation
  * @param {object} record a classified triage record (output of classify)
+ * @param {{mergeOthers?: boolean}} [options] `mergeOthers`: the user started the run with PR_SWARM_MERGE_OTHERS=1
  */
-export function guardMerge(invocation, record) {
+export function guardMerge(invocation, record, { mergeOthers = false } = {}) {
   const argv = [invocation.command, ...(invocation.args ?? [])];
   if (argv.some((a) => /^--admin\b/.test(a))) throw new MergeGuardError('--admin is never allowed');
   if (invocation.command !== 'gh' || argv[1] !== 'pr' || argv[2] !== 'merge') {
@@ -272,6 +300,7 @@ export function guardMerge(invocation, record) {
   }
   if (isReleasePr(record)) throw new MergeGuardError('Release PRs are never merged by the swarm');
   if (isInfraRepo(record.repo)) throw new MergeGuardError('Infrastructure repositories are never merged by the swarm');
+  assertMergeAllowedForAuthor(record, mergeOthers);
   if (record.route !== 'merge') throw new MergeGuardError(`Route is ${record.route}, not merge`);
   if (record.verifierVerdict !== 'pass') {
     throw new MergeGuardError('A passing pr-verifier verdict for the current head is required to merge');
@@ -636,7 +665,7 @@ export function assertTargetMatches(invocation, locator, { gitlabHost } = {}) {
  * Build the single entry point for every write.
  * @param {{enabled?: Iterable<string>, runner: (inv: object) => Promise<string>}} options
  */
-export function createWriteGate({ enabled = [], runner }) {
+export function createWriteGate({ enabled = [], runner, mergeOthers = false }) {
   const on = new Set(enabled);
   for (const w of on) {
     if (!WRITE_CLASSES.includes(w)) throw new UnknownWriteClassError(`Unknown write class: ${w}`);
@@ -651,6 +680,8 @@ export function createWriteGate({ enabled = [], runner }) {
     }
     assertCommandMatchesClass(writeClass, invocation);
     if (writeClass === 'push') assertPushTarget(invocation, record);
+    // Another author's PR is not merged without the user's opt-in, in a dry run too: the swarm approves it and leaves the merge.
+    if (writeClass === 'merge') assertMergeAllowedForAuthor(record ?? {}, mergeOthers);
   }
   return {
     enabled: on,
@@ -658,7 +689,7 @@ export function createWriteGate({ enabled = [], runner }) {
     async perform(writeClass, invocation, record) {
       check(writeClass, invocation, record);
       if (!on.has(writeClass)) return { executed: false, dryRun: true, invocation };
-      if (writeClass === 'merge') guardMerge(invocation, record);
+      if (writeClass === 'merge') guardMerge(invocation, record, { mergeOthers });
       const result = await runner(invocation);
       return { executed: true, dryRun: false, result };
     },

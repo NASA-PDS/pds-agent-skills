@@ -10,14 +10,14 @@ import {
   parseRemoteUrl, postComment, pushDirectory, reclaimStaleLock, stateDir, validateVerdict,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import { LockLostError, renewFileLock, withFileLock } from '../static/marketplace/skills/triaging-open-prs/scripts/file-lock.mjs';
-import { NOW, OPTIONS, githubRecord, gitlabRecord } from './helpers.mjs';
+import { NOW, OPTIONS, OWN, githubRecord, gitlabRecord } from './helpers.mjs';
 
 const SHA = '1111111111111111111111111111111111111111';
 const NEW_SHA = '2222222222222222222222222222222222222222';
 const REPO = 'example-org/example-app';
 
 const mergeRecord = () => {
-  const rec = classify(githubRecord('approvedClean'), OPTIONS);
+  const rec = classify(githubRecord('approvedClean'), OWN);
   return { ...rec, verifierVerdict: 'pass', verifierHead: rec.head };
 };
 const mergeCommand = { command: 'gh', args: ['pr', 'merge', '12', '--repo', REPO, '--squash'] };
@@ -332,7 +332,7 @@ describe('#78 merge guard', () => {
   it('never lets a release PR reach a merge call', async () => {
     const runner = mockRunner();
     const gate = createWriteGate({ enabled: ['merge'], runner });
-    const release = classify(githubRecord('releaseByTitle'), OPTIONS);
+    const release = classify(githubRecord('releaseByTitle'), OWN);
     await assert.rejects(gate.perform('merge', mergeCommand, release), MergeGuardError);
     assert.equal(runner.calls.length, 0);
   });
@@ -340,7 +340,7 @@ describe('#78 merge guard', () => {
   it('never lets an infrastructure repository PR reach a merge call', async () => {
     const runner = mockRunner();
     const gate = createWriteGate({ enabled: ['merge'], runner });
-    const infra = classify(githubRecord('approvedClean', 'example-org/example-infra'), OPTIONS);
+    const infra = classify(githubRecord('approvedClean', 'example-org/example-infra'), OWN);
     await assert.rejects(gate.perform('merge', mergeCommand, infra), MergeGuardError);
     assert.equal(runner.calls.length, 0);
   });
@@ -348,7 +348,7 @@ describe('#78 merge guard', () => {
   it('never lets a GitLab merge request reach a merge call', async () => {
     const runner = mockRunner();
     const gate = createWriteGate({ enabled: ['merge'], runner });
-    const mr = classify(gitlabRecord(), OPTIONS);
+    const mr = classify(gitlabRecord(), OWN);
     // glab mr merge is not a command the merge class allows at all; gh pr merge on a GitLab record fails the guard.
     await assert.rejects(gate.perform('merge', { command: 'glab', args: ['mr', 'merge', '5'] }, mr), WriteShapeError);
     await assert.rejects(gate.perform('merge', mergeCommand, mr), MergeGuardError);
@@ -359,7 +359,7 @@ describe('#78 merge guard', () => {
     const runner = mockRunner();
     const gate = createWriteGate({ enabled: ['merge'], runner });
     for (const name of ['approvedBlocked', 'approvedUnknown', 'staleApproval', 'behindBase', 'failingChecks']) {
-      await assert.rejects(gate.perform('merge', mergeCommand, classify(githubRecord(name), OPTIONS)), MergeGuardError, name);
+      await assert.rejects(gate.perform('merge', mergeCommand, classify(githubRecord(name), OWN)), MergeGuardError, name);
     }
     assert.equal(runner.calls.length, 0);
   });

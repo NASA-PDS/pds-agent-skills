@@ -10,7 +10,7 @@ import { CliUsageError, EXIT, parseArgv, run } from '../static/marketplace/skill
 import {
   MergeGuardError, RESOLVE_THREAD_QUERY, UnknownWriteClassError, WriteShapeError,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
-import { NOW, OPTIONS, PRODUCTS_FIXTURE, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
+import { NOW, OPTIONS, OWN, PRODUCTS_FIXTURE, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
 
 const CLI = path.join(SKILL_DIR, 'scripts', 'ledger-cli.mjs');
 const execFileAsync = promisify(execFile);
@@ -19,7 +19,6 @@ const NEW_SHA = '2222222222222222222222222222222222222222';
 const PR = ['--provider', 'github', '--repo', 'example-org/example-app', '--number', '12'];
 // The fixture PR is written by `alice-dev`. With `me: alice-dev` it is the user's own PR; with the default options it is
 // someone else's, and a push to it needs a verifier verdict.
-const OWN = { ...OPTIONS, me: 'alice-dev' };
 
 let dir;
 
@@ -135,13 +134,13 @@ describe('#78 ledger command line: merge guard', () => {
   const merge = ['--', 'gh', 'pr', 'merge', '12', '--repo', 'example-org/example-app', '--squash'];
 
   it('allows a plain squash merge of a record routed to merge with a passing verdict', async () => {
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const passed = ['--verifier-verdict', 'pass', '--verifier-head', SHA];
     assert.equal((await cli('guard-merge', '--record-file', file, ...passed, ...merge)).code, EXIT.OK);
   });
 
   it('rejects a pass that covers an earlier head, and a pass with no head', async () => {
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const earlier = await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', NEW_SHA, ...merge);
     assert.equal(earlier.code, EXIT.REJECTED);
     assert.match(earlier.stderr, /different commit/);
@@ -149,30 +148,30 @@ describe('#78 ledger command line: merge guard', () => {
   });
 
   it('rejects a merge when the verifier verdict is missing or not pass', async () => {
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.REJECTED);
     assert.equal((await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'fix', ...merge)).code, EXIT.REJECTED);
   });
 
   it('rejects --admin with exit 11 and says why', async () => {
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const result = await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', ...merge, '--admin');
     assert.equal(result.code, EXIT.REJECTED);
     assert.match(result.stderr, /--admin/);
   });
 
   it('rejects a PR whose route is not merge, even when it looks approved', async () => {
-    const file = await recordFile(classify(githubRecord('approvedBlocked'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedBlocked'), OWN));
     assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.REJECTED);
   });
 
   it('rejects a GitLab merge request', async () => {
-    const file = await recordFile(classify(gitlabRecord(), OPTIONS));
+    const file = await recordFile(classify(gitlabRecord(), OWN));
     assert.equal((await cli('guard-merge', '--record-file', file, ...merge)).code, EXIT.REJECTED);
   });
 
   it('rejects a command that is not gh pr merge', async () => {
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const result = await cli('guard-merge', '--record-file', file, '--', 'git', 'push', '--force');
     assert.equal(result.code, EXIT.REJECTED);
   });
@@ -292,7 +291,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
 
   it('merge: a dry run without the class, the guard with it, and the exact command only', async () => {
     const runner = recordingRunner('merged');
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const base = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, ...mergeCmd];
     assert.equal((await perform(base, { runner })).code, EXIT.DRY_RUN);
     assert.equal((await perform(base, { writes: 'comment', runner })).code, EXIT.DRY_RUN);
@@ -303,7 +302,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
 
   it('merge: rejected without a passing verdict or for a different PR, and never reaches the runner', async () => {
     const runner = recordingRunner('merged');
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const noVerdict = ['--class', 'merge', '--record-file', file, ...mergeCmd];
     const otherPr = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA,
       '--', 'gh', 'pr', 'merge', '99', '--repo', 'example-org/example-app', '--squash'];
@@ -316,12 +315,12 @@ describe('#78 ledger command line: every write goes through the gate', () => {
 
   it('merge: re-checks the PR on fresh data first, and only when merge is enabled', async () => {
     const runner = recordingRunner('merged');
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const args = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, ...mergeCmd];
     let refreshed = 0;
     const blockedNow = async () => {
       refreshed += 1;
-      return classify(githubRecord('approvedBlocked'), OPTIONS);
+      return classify(githubRecord('approvedBlocked'), OWN);
     };
     // A dry run reads nothing from the network.
     assert.equal((await perform(args, { runner, refresh: blockedNow })).code, EXIT.DRY_RUN);
@@ -330,7 +329,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     await assert.rejects(perform(args, { writes: 'merge', runner, refresh: blockedNow }), MergeGuardError);
     assert.equal(refreshed, 1);
     // The head moved since the verifier passed, so the verdict no longer applies.
-    const moved = async () => ({ ...classify(githubRecord('approvedClean'), OPTIONS), head: NEW_SHA });
+    const moved = async () => ({ ...classify(githubRecord('approvedClean'), OWN), head: NEW_SHA });
     await assert.rejects(perform(args, { writes: 'merge', runner, refresh: moved }), MergeGuardError);
     assert.equal(runner.calls.length, 0);
   });
@@ -400,14 +399,14 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   };
 
   it('picks the PR\'s record out of the triage output file with the locator, so the file can be passed as written', async () => {
-    const other = { ...classify(githubRecord('approvedBlocked'), OPTIONS), number: 99 };
-    const file = await triageFile(other, classify(githubRecord('approvedClean'), OPTIONS));
+    const other = { ...classify(githubRecord('approvedBlocked'), OWN), number: 99 };
+    const file = await triageFile(other, classify(githubRecord('approvedClean'), OWN));
     const result = await cli('guard-merge', '--record-file', file, ...PR, '--verdict-file', await verdictFile(), ...mergeCmd);
     assert.equal(result.code, EXIT.OK, result.stderr);
   });
 
   it('says so when the triage file has no record for the PR, and when the locator is missing', async () => {
-    const file = await triageFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await triageFile(classify(githubRecord('approvedClean'), OWN));
     const verdict = await verdictFile();
     const missing = await cli('guard-merge', '--record-file', file, '--provider', 'github', '--repo', 'example-org/example-app',
       '--number', '77', '--verdict-file', verdict, ...mergeCmd);
@@ -421,14 +420,14 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   it('merges from the triage output file through perform, with a verdict file naming the head', async () => {
     const calls = [];
     const runner = async (invocation) => { calls.push(invocation); return 'merged'; };
-    const file = await triageFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await triageFile(classify(githubRecord('approvedClean'), OWN));
     const args = ['--class', 'merge', '--record-file', file, ...PR, '--verdict-file', await verdictFile(), ...mergeCmd];
     assert.equal((await perform(args, { writes: 'merge', runner })).code, EXIT.OK);
     assert.equal(calls.length, 1);
   });
 
   it('refuses a verdict file that is not a pass for the head, or that is malformed', async () => {
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const base = ['guard-merge', '--record-file', file];
     const earlier = await cli(...base, '--verdict-file', await verdictFile({ headSha: NEW_SHA }), ...mergeCmd);
     assert.equal(earlier.code, EXIT.REJECTED);
@@ -513,7 +512,7 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   it('merges only with a verdict for this PR: a pass written for another PR is refused even on the same head commit', async () => {
     const calls = [];
     const runner = async (invocation) => { calls.push(invocation); return 'merged'; };
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const forOther = await verdictFile({ pr: 'example-org/example-app#13' });
     await assert.rejects(perform(['--class', 'merge', '--record-file', file, '--verdict-file', forOther, ...mergeCmd], { writes: 'merge', runner }), /verdict is for example-org\/example-app#13/);
     const guard = await cli('guard-merge', '--record-file', file, '--verdict-file', forOther, ...mergeCmd);

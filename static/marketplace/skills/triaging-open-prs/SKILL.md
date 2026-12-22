@@ -69,7 +69,7 @@ Scope is enforced twice. The triage records `scope` and `writesAllowed` on every
 
 | Route | When | Acts |
 |---|---|---|
-| `merge` | Approved, approval current, checks green, merge state CLEAN, not a release PR, not an infra repo, GitHub | `pr-triage` merges after re-checking the gate |
+| `merge` | Approved, approval current, checks green, merge state CLEAN, not a release PR, not an infra repo, GitHub | `pr-triage` merges after re-checking the gate, but only the user's own PRs, or any PR when the run started with `PR_SWARM_MERGE_OTHERS=1` (see Approvals). Another author's PR is listed as "approved, waiting for your go-ahead to merge" |
 | `update-branch` | Branch is behind its base and nothing else blocks it | `pr-update` merges the base branch in |
 | `update` | Changes requested, or any failing check or conflict on the user's own PR, or unresolved conversations on the user's own PR | `pr-update` |
 | `request-changes` | Unresolved review conversations on someone else's PR that is not yet in "changes requested" | `pr-review` submits one Request changes review that names the pending conversations |
@@ -98,6 +98,7 @@ A PR merges only when every condition holds. The check runs twice: during triage
 7. The PR is not a release PR (a title that begins with "Release" or "RC" or contains "release candidate", or a `release/` or `rc/` branch). A title that only mentions the word, such as "Bump the parser to pick up the release fix", is not a release PR.
 8. The repository is not an infrastructure repository (the name contains `infra` or `terraform` anywhere, for example `pds-infrastructure`).
 9. The provider is GitHub. GitLab merges always escalate to the user.
+10. The PR is the user's own (`mine` in the triage record), or the user started the run with `PR_SWARM_MERGE_OTHERS=1` in the environment. Without it, the swarm may approve another author's PR but never merges it. `perform --class merge` and `guard-merge` refuse it with exit code 15, in a dry run too, whatever is in `PR_SWARM_WRITES`. An agent never sets `PR_SWARM_MERGE_OTHERS`.
 
 Rules that cannot be overridden:
 
@@ -109,6 +110,7 @@ Rules that cannot be overridden:
 
 - An approval posted by the swarm counts as human because the user curated and directs the swarm. The approval comment states that it is an agent-assisted review directed by the user, naming the user, and lists what was verified.
 - The swarm approves a PR, including an approved PR that is BLOCKED only because a required review is still requested, only when it is certain: the verifier verdict is `pass` for the current head, the reviewer's decision is `approve`, there is no unresolved conversation, every check is green, and no linked issue is `icebox`. In any doubt it does not approve: it posts one comment (kind `approval-pending`) saying it would approve but will wait for a human approval to be sure.
+- Merging follows whose PR it is. The user's own PRs follow the merge gate. Another author's PR is approved when the swarm is certain, and then it is not merged unless the user started the run with `PR_SWARM_MERGE_OTHERS=1`, set in the environment like `PR_SWARM_WRITES`; an agent never sets it. Agents ask `merge-allowed` before any merge: exit 15 means the merge is left to the user, so `pr-review` reports "approved; merge left to the user", and `pr-triage` and `pr-team-manager` list the PR in the run summary as "approved, waiting for your go-ahead to merge" and do not attempt the merge. With the opt-in set, the whole merge gate still applies: fresh data, `CLEAN`, a verifier `pass` for the head, the manager's sign-off, scope, and no release, infrastructure, or GitLab PR. The `approval` write class is not affected.
 - After an approval the swarm re-fetches the PR and merges only if the merge gate passes on that fresh data, which means the merge state is `CLEAN`. If the PR is still `BLOCKED`, for example by a required review that the user's approval does not satisfy, it reports what is missing and stops. It never bypasses the rule.
 - The user cannot approve a PR they authored, so GitHub will not accept the swarm's approval of the user's own PR. Their own PRs route to `pr-update`, and after the fixes they wait for another reviewer. Once approved by someone else and the gate passes, they may merge.
 - A PR where the user is only a requested reviewer follows the normal route: review, verify, approve or request changes.
@@ -227,7 +229,7 @@ Agents call the module through `scripts/ledger-cli.mjs` instead of applying thes
 
 | Command | Extra options | Exit code |
 |---|---|---|
-| `perform` | `--class <write class> [--record-file <json> [--provider <p> --repo <r> --number <n>] --verdict-file <json>] [--kind <kind> --sha <commit> [--activity-at <ISO time>] [--reping-days <n>]] -- <command>` | 0 ran, 10 comment already posted or no reminder due, 11 merge or scope rejected, 12 dry run (class not enabled), 13 the command failed |
+| `perform` | `--class <write class> [--record-file <json> [--provider <p> --repo <r> --number <n>] --verdict-file <json>] [--kind <kind> --sha <commit> [--activity-at <ISO time>] [--reping-days <n>]] -- <command>` | 0 ran, 10 comment already posted or no reminder due, 11 merge or scope rejected, 12 dry run (class not enabled), 13 the command failed, 15 merge of another author's PR without `PR_SWARM_MERGE_OTHERS=1` |
 | `question-add` | `--key <stable key> --text <question> [--recommendation <text>] [--link <url>]` | 0, prints `asked: <number>`, `already open: <number>`, or `already answered: <number>` |
 | `question-answer` | `--number <n> --answer <text>` | 0 closed; the number is never reused |
 | `question-list` | none | 0, prints the open questions as JSON |
@@ -241,7 +243,8 @@ Agents call the module through `scripts/ledger-cli.mjs` instead of applying thes
 | `round-trip` | none | 0, prints the new count |
 | `show` | none | 0, prints the ledger |
 | `get-record` | `--record-file <triage output file>` | 0, prints that PR's triage record as JSON; 2 when the file has no record for the locator |
-| `guard-merge` | `--record-file <triage record json> --verdict-file <verifier verdict json> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr |
+| `guard-merge` | `--record-file <triage record json> --verdict-file <verifier verdict json> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr, 15 another author's PR without `PR_SWARM_MERGE_OTHERS=1` |
+| `merge-allowed` | `--record-file <triage record or triage output file>` and the PR locator | 0 the PR is the user's own or `PR_SWARM_MERGE_OTHERS=1` is set, 15 the merge is left to the user (`PR_SWARM_MERGE_OTHERS=1` is not set). Run it before any merge; it checks nothing else |
 
 Exit code 2 means bad arguments or an unreadable ledger; stop and report it. Use `should-post` and `should-nudge` only to decide whether to propose a comment in a dry run; `perform` repeats the check itself. `record-comment` and `guard-merge` are for tooling that cannot call `perform`. The test suite in `tests/` checks the commands and the module.
 

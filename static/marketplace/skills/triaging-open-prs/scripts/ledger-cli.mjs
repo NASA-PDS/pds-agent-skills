@@ -16,6 +16,8 @@
 //   node ledger-cli.mjs guard-merge    --record-file <triage record json> --verdict-file <verifier verdict json>
 //                                      -- gh pr merge <n> --repo <r> --squash
 //                                      (or --verifier-verdict <pass|fix|block|hold> --verifier-head <commit> in place of --verdict-file)
+//   node ledger-cli.mjs merge-allowed  --record-file <triage record json> [--provider github --repo owner/name --number 12]
+//                                      (exit 0: your own PR, or the run started with PR_SWARM_MERGE_OTHERS=1; exit 15: merge left to the user)
 //   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verdict-file <json>]
 //                                      [--provider github --repo owner/name --number 12 --kind <kind> --sha <commit>]
 //                                      [--activity-at <ISO time>]   (required with --kind stale-nudge or review-reminder)
@@ -35,23 +37,25 @@
 // unset, every write is a dry run. A comment (--kind and --sha) is posted at most once per kind and commit; a stale
 // nudge is posted again only after new activity on the PR (--activity-at). A target repository may carry a host
 // prefix only for github.com or the host in $PR_SWARM_GITLAB_HOST.
-// A merge is checked by the merge guard first.
+// A merge is checked by the merge guard first. Another author's PR is merged only when the user started the run with
+// PR_SWARM_MERGE_OTHERS=1 in the environment (agents never set it); otherwise a merge of it exits 15, even as a dry run.
 //
 // The ledger lives under $PR_SWARM_STATE_DIR (default $HOME/.pr-swarm).
 //
 // Exit codes: 0 yes/done/executed, 10 no (should-post, should-nudge, should-remind: do not post; perform: already
 //             posted or no reminder due), 11 merge guard or scope rejected (reason on stderr), 12 dry run (the write
 //             class is not enabled, nothing ran), 13 the command ran and failed, 14 should-remind: the three reminders
-//             are used up, ask the user, 2 bad usage or bad ledger, 1 unexpected failure.
+//             are used up, ask the user, 15 merge of another author's PR without PR_SWARM_MERGE_OTHERS=1 (the merge is
+//             left to the user; merge-allowed and perform --class merge), 2 bad usage or bad ledger, 1 unexpected failure.
 
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
-  Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  assertPushRemote, commandTarget, createWriteGate, guardMerge, isResolveThreadInvocation, postComment, pushDirectory,
-  resolveThreadId, stateDir, validateVerdict,
+  Ledger, LedgerError, MergeGuardError, MergeNeedsOptInError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
+  assertMergeAllowedForAuthor, assertPushRemote, commandTarget, createWriteGate, guardMerge, isResolveThreadInvocation,
+  mergeOthersEnabled, postComment, pushDirectory, resolveThreadId, stateDir, validateVerdict,
 } from './ledger.mjs';
 import { ScopeError, loadScope } from './scope.mjs';
 import { LockLostError, LockTimeoutError } from './file-lock.mjs';
@@ -62,12 +66,12 @@ export class CliUsageError extends Error {}
 export class WriteCommandError extends Error {}
 
 export const EXIT = {
-  OK: 0, NO: 10, REJECTED: 11, DRY_RUN: 12, COMMAND_FAILED: 13, ESCALATE: 14, USAGE: 2, FATAL: 1,
+  OK: 0, NO: 10, REJECTED: 11, DRY_RUN: 12, COMMAND_FAILED: 13, ESCALATE: 14, MERGE_OPT_IN: 15, USAGE: 2, FATAL: 1,
 };
 
 const COMMANDS = [
   'show', 'get-record', 'should-post', 'should-nudge', 'should-remind', 'record-comment', 'record-run', 'record-review', 'round-trip',
-  'guard-merge', 'perform', 'question-add', 'question-answer', 'question-list', 'summary-write',
+  'guard-merge', 'merge-allowed', 'perform', 'question-add', 'question-answer', 'question-list', 'summary-write',
 ];
 const ALLOWED_EXECUTABLES = new Set(['gh', 'glab', 'git']);
 // The write classes whose writes are recorded in the ledger and so need --kind and --sha.
@@ -292,14 +296,19 @@ async function performWrite(options, tail, {
   const gitlabHost = env.PR_SWARM_GITLAB_HOST; // the only host prefix a target repository may carry, besides github.com
   const enabled = enabledWrites(env);
   // Checked in a dry run too, so a write to a repository the swarm does not serve is refused with its reason up front.
-  const gate = await scopedGate(createWriteGate({ enabled, runner }), options, invocation, await scopeLoader(env));
+  const gate = await scopedGate(
+    createWriteGate({ enabled, runner, mergeOthers: mergeOthersEnabled(env) }), options, invocation, await scopeLoader(env),
+  );
   let record = {};
   if (writeClass === 'merge') {
     const given = await readRecord(options);
+    // Another author's PR is refused before anything is fetched: nothing to re-check when the merge is left to the user.
+    assertMergeAllowedForAuthor(given, mergeOthersEnabled(env));
     // Only a real merge needs fresh data; a dry run reads nothing from the network.
     const fresh = enabled.includes('merge') ? await refresh(given, now()) : given;
+    // The refresh classifies without knowing the user, so whose PR it is comes from the triage record.
     record = {
-      ...fresh, verifierVerdict: given.verifierVerdict, verifierHead: given.verifierHead, verifierPr: given.verifierPr,
+      ...fresh, mine: given.mine, verifierVerdict: given.verifierVerdict, verifierHead: given.verifierHead, verifierPr: given.verifierPr,
     };
   }
   // A push is checked against the PR's own branch, so it needs the PR's record. Without one the gate rejects the
@@ -398,8 +407,16 @@ export async function run(argv, {
     if (tail.length === 0) throw new CliUsageError('Give the merge command after `--`');
     const record = await readRecord(options);
     (await scopeLoader(env)).assertWritable(record.repo);
-    guardMerge({ command: tail[0], args: tail.slice(1) }, record);
+    guardMerge({ command: tail[0], args: tail.slice(1) }, record, { mergeOthers: mergeOthersEnabled(env) });
     return { code: EXIT.OK, out: 'merge allowed' };
+  }
+
+  if (command === 'merge-allowed') {
+    // Whether the swarm may merge this PR at all, before the verdict and the merge gate: it is the user's own PR, or
+    // the user started the run with PR_SWARM_MERGE_OTHERS=1. Agents ask this first, so they never attempt a merge that is left to the user.
+    const record = await readRecord(options);
+    assertMergeAllowedForAuthor(record, mergeOthersEnabled(env));
+    return { code: EXIT.OK, out: record.mine === true ? 'merge allowed: your own PR' : 'merge allowed: PR_SWARM_MERGE_OTHERS=1' };
   }
 
   if (command === 'get-record') {
@@ -481,6 +498,10 @@ async function main() {
     if (err instanceof ScopeError) {
       console.error(`write refused: ${err.message}`);
       process.exit(EXIT.REJECTED);
+    }
+    if (err instanceof MergeNeedsOptInError) {
+      console.error(`merge left to the user: ${err.message}`);
+      process.exit(EXIT.MERGE_OPT_IN);
     }
     if (err instanceof MergeGuardError || err instanceof WriteShapeError) {
       console.error(`merge rejected: ${err.message}`);
