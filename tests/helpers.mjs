@@ -7,6 +7,8 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const MARKETPLACE = path.join(ROOT, 'static', 'marketplace');
 export const SKILL_DIR = path.join(MARKETPLACE, 'skills', 'triaging-open-prs');
 export const AGENTS_DIR = path.join(MARKETPLACE, 'agents');
+/** A stand-in for pds-products.yaml: the tests' example repositories are products, a few others are not. */
+export const PRODUCTS_FIXTURE = path.join(ROOT, 'tests', 'fixtures', 'pds-products.yaml');
 
 export function readJson(...segments) {
   return JSON.parse(readFileSync(path.join(...segments), 'utf8'));

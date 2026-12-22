@@ -10,6 +10,12 @@
 //        [--stale-days 14] [--out triage.json]
 //
 //        [--keep-open-file <file>]   (default: keep-open.json in $PR_SWARM_STATE_DIR; absent means empty)
+//        [--products-file <file>]    (a local copy of pds-products.yaml; default: NASA-PDS/.github, cached 7 days)
+//        [--include-ignored]         (classify repositories outside the PDS EN products too, for reports only:
+//                                     the swarm never writes to them)
+//
+// Only repositories of PDS EN products are worked: a repository in an `ignore: true` product (another node, an
+// external dependency), in the forked repositories list, or in no product is routed to `skip`.
 //
 // Routes: merge | update-branch | update | request-changes | review | ping-author | nudge-draft | hold
 //         | escalate-human | skip | error
@@ -26,6 +32,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filterByRecentReport } from './nudge-window.mjs';
+import { SCOPE, ScopeError, loadScope } from './scope.mjs';
 
 const run = promisify(execFile);
 
@@ -61,7 +68,7 @@ export const KEEP_OPEN_EXTRA_DAYS = 30;
 const TEXT_FLAGS = {
   '--me': 'me', '--me-gitlab': 'meGitlab', '--owner': 'owner', '--out': 'out',
   '--gitlab-host': 'gitlabHost', '--gitlab-group': 'gitlabGroup', '--report-file': 'reportFile',
-  '--keep-open-file': 'keepOpenFile',
+  '--keep-open-file': 'keepOpenFile', '--products-file': 'productsFile',
 };
 
 /** The default keep-open list: `keep-open.json` in the swarm's state directory. */
@@ -119,6 +126,7 @@ export function parseArgs(argv, env = process.env) {
     owner: 'NASA-PDS', repos: [], me: null, meGitlab: null, out: null, staleDays: 14,
     gitlab: true, gitlabHost: env.PR_SWARM_GITLAB_HOST ?? null, gitlabGroup: 'nasa-pds',
     reportFile: null, reportWindowDays: 7, keepOpenFile: defaultKeepOpenFile(env),
+    productsFile: null, includeIgnored: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -130,6 +138,8 @@ export function parseArgs(argv, env = process.env) {
       args.repos.push(argv[++i]);
     } else if (flag === '--no-gitlab') {
       args.gitlab = false;
+    } else if (flag === '--include-ignored') {
+      args.includeIgnored = true;
     } else {
       throw new TriageArgumentError(`Unknown argument: ${flag}`);
     }
@@ -391,6 +401,8 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
     requestedReviewers: (pr.reviewRequests ?? []).map((r) => r.login ?? r.slug ?? r.name).filter(Boolean),
     // Anyone who is not a member or owner of the organization. Unknown when GitHub does not say.
     outsideContributor: pr.authorAssociation ? !['MEMBER', 'OWNER'].includes(pr.authorAssociation) : false,
+    // A first PR to the repository: the swarm leaves the follow-up (reminders included) to the maintainers.
+    firstTimeContributor: ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'].includes(pr.authorAssociation),
     // Whether a maintainer may push to the PR's branch; `pr-update` pushes to someone else's branch only if so.
     maintainerCanModify: Boolean(pr.maintainerCanModify),
   };
@@ -452,7 +464,7 @@ export function normalizeGitlab(mr, detail, approvals) {
     unresolvedThreadCount: status === 'discussions_not_resolved' ? 1 : 0, unresolvedThreadAuthors: [], unresolvedThreadIds: [],
     hasLinkedIssue: /(fixes|closes|resolves|refs)\s+\S*#\d+/i.test(`${mr.title} ${mr.description ?? ''}`),
     iceboxIssues: [], requestedReviewers: (detail.reviewers ?? []).map((r) => r.username).filter(Boolean),
-    outsideContributor: false,
+    outsideContributor: false, firstTimeContributor: false,
   };
 }
 
@@ -566,8 +578,18 @@ function decide(rec, context) {
   return classifyUnreviewed(rec, mine);
 }
 
+/**
+ * Classify one normalized PR.
+ * @param {object} rec the normalized record
+ * @param {object} options
+ * @param {{statusOf: (repo: string) => {status: string, reason: string}}} [options.scope] the PDS EN products; when
+ *   given, a repository outside them is routed to `skip` (unless `includeIgnored`), and the record says `scope` and
+ *   `writesAllowed`. A record classified without a scope carries neither field.
+ * @param {boolean} [options.includeIgnored] classify out-of-scope repositories as usual, for reports; the record still
+ *   says `writesAllowed: false`
+ */
 export function classify(rec, {
-  me, meGitlab, staleDays, now, keepOpen = new Set(),
+  me, meGitlab, staleDays, now, keepOpen = new Set(), scope, includeIgnored = false,
 }) {
   const myLogin = rec.provider === 'gitlab' ? meGitlab : me;
   const mine = Boolean(myLogin) && rec.author.toLowerCase() === myLogin.toLowerCase();
@@ -575,8 +597,13 @@ export function classify(rec, {
   const ageDays = Math.floor((now - Date.parse(rec.createdAt)) / DAY_MS);
   const stale = idleDays >= staleDays;
   const onKeepOpenList = keepOpen.has(`${rec.repo}#${rec.number}`.toLowerCase());
-  const { route, reasons } = decide(rec, { mine, stale, idleDays, staleDays, keepOpen: onKeepOpenList });
-  return { ...rec, mine, idleDays, ageDays, stale, route, reasons };
+  const placement = scope ? scope.statusOf(rec.repo) : null;
+  const outOfScope = placement !== null && placement.status !== SCOPE.IN;
+  const { route, reasons } = outOfScope && !includeIgnored
+    ? decision('skip', placement.reason)
+    : decide(rec, { mine, stale, idleDays, staleDays, keepOpen: onKeepOpenList });
+  const scoped = placement === null ? {} : { scope: placement.status, writesAllowed: !outOfScope };
+  return { ...rec, ...scoped, mine, idleDays, ageDays, stale, route, reasons };
 }
 
 // ------------------------------------------------------------------ main
@@ -585,7 +612,11 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const now = Date.now();
   const keepOpen = await loadKeepOpen(args.keepOpenFile);
-  const opts = { me: args.me, meGitlab: args.meGitlab, staleDays: args.staleDays, now, keepOpen };
+  // Without the products file there is no way to know which repositories are ours, so the run stops.
+  const scope = await loadScope(process.env, { file: args.productsFile ?? undefined });
+  const opts = {
+    me: args.me, meGitlab: args.meGitlab, staleDays: args.staleDays, now, keepOpen, scope, includeIgnored: args.includeIgnored,
+  };
 
   const ghListed = await listGithub(args);
   const glListed = args.gitlab ? await listGitlab(args) : [];
@@ -644,7 +675,7 @@ if (invokedDirectly) {
   try {
     await main();
   } catch (err) {
-    if (err instanceof TriageArgumentError || err instanceof CliCommandError) {
+    if (err instanceof TriageArgumentError || err instanceof CliCommandError || err instanceof ScopeError) {
       console.error(err.message);
       process.exit(2);
     }

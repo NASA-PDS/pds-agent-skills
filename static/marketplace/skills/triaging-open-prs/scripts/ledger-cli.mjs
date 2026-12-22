@@ -45,9 +45,10 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   Ledger, LedgerError, MergeGuardError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  assertPushRemote, createWriteGate, guardMerge, isResolveThreadInvocation, postComment, pushDirectory, resolveThreadId,
-  stateDir, validateVerdict,
+  assertPushRemote, commandTarget, createWriteGate, guardMerge, isResolveThreadInvocation, postComment, pushDirectory,
+  resolveThreadId, stateDir, validateVerdict,
 } from './ledger.mjs';
+import { ScopeError, loadScope } from './scope.mjs';
 import { LockLostError, LockTimeoutError } from './file-lock.mjs';
 import { OpenQuestions, QuestionError, writeSummary } from './open-questions.mjs';
 import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
@@ -222,9 +223,46 @@ async function assertThreadBelongsToPr(invocation, locator, threadOwner) {
   }
 }
 
+/**
+ * Every repository a write names: the one the command acts on, the locator's, and the triage record's. The swarm
+ * writes only to PDS EN product repositories, so each of them must be one, and a write that names none is refused,
+ * because a command with no `--repo` acts on whatever repository the current directory belongs to.
+ */
+async function repositoriesOfWrite(options, invocation) {
+  const repos = [];
+  const target = commandTarget([invocation.command, ...invocation.args]);
+  if (target) repos.push(target.repo);
+  if (options.repo !== undefined) repos.push(options.repo);
+  if (options['record-file'] !== undefined) {
+    repos.push(selectRecord(await readJsonFile(options['record-file'], 'a triage record'), options).repo);
+  }
+  return repos.filter(Boolean);
+}
+
+const UNSCOPED_MESSAGE = 'Cannot tell which repository this write is for; pass the PR locator (--provider, --repo, --number) or the triage record (--record-file), so it can be checked against the PDS EN products';
+
+/**
+ * The write gate for a write whose repository was named: every one of them is checked against the PDS EN products
+ * before anything else, so a write to another node's repository or a fork is refused up front. A write that names
+ * none still gets the gate's own shape checks first (a forceful push is refused as a forceful push), and is then
+ * refused because its target cannot be scoped.
+ */
+export async function scopedGate(baseGate, options, invocation, scope) {
+  const repos = await repositoriesOfWrite(options, invocation);
+  for (const repo of repos) scope.assertWritable(repo);
+  if (repos.length > 0) return baseGate;
+  return {
+    ...baseGate,
+    async perform(writeClass, inv, record) {
+      baseGate.check(writeClass, inv, record);
+      throw new ScopeError(UNSCOPED_MESSAGE);
+    },
+  };
+}
+
 /** Run one write through the gate: dry run unless its class is enabled, deduplicated when it is a comment. */
 async function performWrite(options, tail, {
-  env, now, runner, refresh, threadOwner, remoteUrl,
+  env, now, runner, refresh, threadOwner, remoteUrl, scopeLoader,
 }) {
   need(options, 'class');
   if (tail.length === 0) throw new CliUsageError('Give the command to run after `--`');
@@ -235,7 +273,8 @@ async function performWrite(options, tail, {
   const invocation = { command: tail[0], args: tail.slice(1) };
   const gitlabHost = env.PR_SWARM_GITLAB_HOST; // the only host prefix a target repository may carry, besides github.com
   const enabled = enabledWrites(env);
-  const gate = createWriteGate({ enabled, runner });
+  // Checked in a dry run too, so a write to a repository the swarm does not serve is refused with its reason up front.
+  const gate = await scopedGate(createWriteGate({ enabled, runner }), options, invocation, await scopeLoader(env));
   let record = {};
   if (writeClass === 'merge') {
     const given = await readRecord(options);
@@ -331,17 +370,21 @@ async function runQuestionCommand(command, options, { env, now }) {
  */
 export async function run(argv, {
   env = process.env, now = () => Date.now(), runner = execRunner, refresh = refreshRecord, threadOwner = ownerOfThread,
-  remoteUrl = originUrlOf,
+  remoteUrl = originUrlOf, scopeLoader = (e) => loadScope(e),
 } = {}) {
   const { command, options, tail } = parseArgv(argv);
 
   if (command === 'guard-merge') {
     if (tail.length === 0) throw new CliUsageError('Give the merge command after `--`');
-    guardMerge({ command: tail[0], args: tail.slice(1) }, await readRecord(options));
+    const record = await readRecord(options);
+    (await scopeLoader(env)).assertWritable(record.repo);
+    guardMerge({ command: tail[0], args: tail.slice(1) }, record);
     return { code: EXIT.OK, out: 'merge allowed' };
   }
 
-  if (command === 'perform') return performWrite(options, tail, { env, now, runner, refresh, threadOwner, remoteUrl });
+  if (command === 'perform') {
+    return performWrite(options, tail, { env, now, runner, refresh, threadOwner, remoteUrl, scopeLoader });
+  }
 
   if (['question-add', 'question-answer', 'question-list', 'summary-write'].includes(command)) {
     return runQuestionCommand(command, options, { env, now });
@@ -398,6 +441,10 @@ async function main() {
     if (out) console.log(out);
     process.exit(code);
   } catch (err) {
+    if (err instanceof ScopeError) {
+      console.error(`write refused: ${err.message}`);
+      process.exit(EXIT.REJECTED);
+    }
     if (err instanceof MergeGuardError || err instanceof WriteShapeError) {
       console.error(`merge rejected: ${err.message}`);
       process.exit(EXIT.REJECTED);

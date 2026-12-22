@@ -48,8 +48,22 @@ The console prints counts per route and the stalest PRs. The full per-PR records
 | `--report-file <file>` | JSON list of PRs the stale-PR report flagged, as `[{"pr": "owner/repo#number", "reportedAt": "<ISO timestamp>"}]`. A draft nudge is skipped for a PR flagged inside the window. | none |
 | `--report-window-days <n>` | How many days a report flag suppresses a nudge. Used only with `--report-file`. | 7 |
 | `--keep-open-file <file>` | JSON array of `"owner/repo#number"`: drafts the user wants left open for now. A draft on the list is nudged only after `--stale-days` plus 30 more days. A missing file is an empty list. | `keep-open.json` in `$PR_SWARM_STATE_DIR` |
+| `--products-file <file>` | A local copy of `pds-products.yaml`. Also read from `$PR_SWARM_PRODUCTS_FILE`. | `NASA-PDS/.github` `conf/pds-products.yaml`, cached 7 days in `$PR_SWARM_STATE_DIR` |
+| `--include-ignored` | Classify repositories that are not PDS EN products as usual, for a report. It never allows a write there. | skipped |
 
 Bot-authored PRs (Dependabot, Renovate) are excluded.
+
+## Scope: PDS EN repositories only
+
+The swarm works only the repositories of PDS EN products, as `NASA-PDS/.github` `conf/pds-products.yaml` lists them (the file the other PDS skills read). A repository is:
+
+- **in scope** when a product that is not marked `ignore: true` lists it, and it is not in the `forked_repositories` list;
+- **not a PDS EN product** when it is in a product marked `ignore: true` (another node's tools, external dependencies) or in `forked_repositories`, even if a product also lists it. Its PRs route to `skip` with that reason;
+- an **unknown product** when no product lists it. Its PRs route to `skip` and the repository is reported, so someone can add it to the file.
+
+The repository name is matched without its owner or group, so a GitLab project is checked the same way.
+
+Scope is enforced twice. The triage records `scope` and `writesAllowed` on every record. `perform` then checks, in a dry run too, every repository a write names (the command's own target, the locator, and the record's repository) against the products file, and refuses a write to any that is not in scope, whatever the record or an agent says. `guard-merge` does the same. `--include-ignored` is for reports: it classifies those repositories but never turns a write on for them. A write that names no repository is refused after its own shape checks. If the products file cannot be fetched or does not parse, every write is refused, and the triage stops with exit code 2: there is no stale or allow-everything fallback. Use `--products-file` or `PR_SWARM_PRODUCTS_FILE` for a local copy when offline.
 
 ## Routes
 
@@ -64,12 +78,12 @@ Bot-authored PRs (Dependabot, Renovate) are excluded.
 | `hold` | A linked issue is labeled `icebox` | `pr-triage` comments once asking for the ticket to be updated; the PR does not move until it is |
 | `nudge-draft` | Draft idle for `--stale-days` or more (the user's own drafts too; a keep-open draft after 30 more days) | `pr-triage` posts one nudge comment |
 | `escalate-human` | Release PR, infra repository, or a GitLab merge request that is otherwise ready | The user decides |
-| `skip` | Draft that is not stale, approved but not mergeable yet, or approved with checks still running | Reported only |
+| `skip` | Draft that is not stale, approved but not mergeable yet, approved with checks still running, or a repository that is not a PDS EN product (see Scope) | Reported only |
 | `error` | The PR could not be loaded | Reported; the run continues |
 
 Every record also carries `idleDays`, `ageDays`, `stale`, `mine`, the `reasons` behind the route, and what the agents need to act on it: `requestedReviewers` (the reviews still requested, as logins or team slugs), `unresolvedThreadCount` and `unresolvedThreadAuthors`, `iceboxIssues`, and `outsideContributor` (the author is not a member or owner of the organization). Non-draft PRs that are stale keep their route and appear in the stalest list.
 
-Routing order: draft, release PR, icebox issue, merge conflict, failing checks, unresolved conversations or changes requested, behind base, approved, then review.
+Routing order: repository not in scope, draft, release PR, icebox issue, merge conflict, failing checks, unresolved conversations or changes requested, behind base, approved, then review.
 
 ## Merge gate
 

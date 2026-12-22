@@ -10,7 +10,7 @@ import { CliUsageError, EXIT, parseArgv, run } from '../static/marketplace/skill
 import {
   MergeGuardError, RESOLVE_THREAD_QUERY, UnknownWriteClassError, WriteShapeError,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
-import { NOW, OPTIONS, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
+import { NOW, OPTIONS, PRODUCTS_FIXTURE, SKILL_DIR, githubRecord, gitlabRecord } from './helpers.mjs';
 
 const CLI = path.join(SKILL_DIR, 'scripts', 'ledger-cli.mjs');
 const execFileAsync = promisify(execFile);
@@ -30,7 +30,8 @@ function useStateDir() {
 async function cli(...args) {
   try {
     const { stdout, stderr } = await execFileAsync(
-      process.execPath, [CLI, ...args], { env: { ...process.env, PR_SWARM_STATE_DIR: dir } },
+      process.execPath, [CLI, ...args],
+      { env: { ...process.env, PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE } },
     );
     return { code: 0, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {
@@ -193,7 +194,9 @@ describe('#78 ledger command line: every write goes through the gate', () => {
 
   // By default the fresh re-check before a merge returns the record it was given; a test passes its own to change it.
   const perform = (args, { writes, runner, refresh = async (record) => record }) => run(['perform', ...args], {
-    env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
+    env: {
+      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+    },
     runner,
     refresh,
     now: () => NOW,
@@ -370,7 +373,9 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
     writes, runner = async () => 'ok', refresh = async (record) => record, threadOwner = async () => ({ repo: 'example-org/example-app', number: 12 }),
     remoteUrl = async () => 'git@github.com:example-org/example-app.git',
   } = {}) => run(['perform', ...args], {
-    env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
+    env: {
+      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+    },
     runner,
     refresh,
     threadOwner,
@@ -622,7 +627,9 @@ describe('#78 ledger command line: a review, an approval, and a thread reply are
     writes, runner, threadOwner = async () => ({ repo: 'example-org/example-app', number: 12 }),
     remoteUrl = async () => 'git@github.com:example-org/example-app.git',
   }) => run(['perform', ...args], {
-    env: { PR_SWARM_STATE_DIR: dir, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }) },
+    env: {
+      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+    },
     runner,
     refresh: async (record) => record,
     threadOwner,

@@ -225,6 +225,10 @@ export function guardMerge(invocation, record) {
     throw new MergeGuardError('Only `gh pr merge` may merge');
   }
   if (record.provider !== 'github') throw new MergeGuardError('GitLab merges always go to the user');
+  // A record that says the repository is outside the PDS EN products never merges, whatever its route says.
+  if (record.writesAllowed === false) {
+    throw new MergeGuardError(`${record.repo} is not a PDS EN repository (${record.scope ?? 'out of scope'}); the swarm never writes there`);
+  }
   if (isReleasePr(record)) throw new MergeGuardError('Release PRs are never merged by the swarm');
   if (isInfraRepo(record.repo)) throw new MergeGuardError('Infrastructure repositories are never merged by the swarm');
   if (record.route !== 'merge') throw new MergeGuardError(`Route is ${record.route}, not merge`);
@@ -524,7 +528,7 @@ function normalizeRepo(repo, hosts) {
 }
 
 /** The PR a gh or glab command acts on, or null when the command does not name one. */
-function commandTarget(argv) {
+export function commandTarget(argv) {
   // For `gh api` the target is the endpoint itself, never another argument that happens to look like one.
   if (startsWith(argv, ['gh', 'api'])) {
     const endpoint = parseGhApi(argv).positional[0];
@@ -570,17 +574,22 @@ export function createWriteGate({ enabled = [], runner }) {
   for (const w of on) {
     if (!WRITE_CLASSES.includes(w)) throw new UnknownWriteClassError(`Unknown write class: ${w}`);
   }
+  /** The checks every write passes, enabled or not: a bad command is refused for its own reason, in a dry run too. */
+  function check(writeClass, invocation, record) {
+    if (!WRITE_CLASSES.includes(writeClass)) {
+      throw new UnknownWriteClassError(`Unknown write class: ${writeClass}`);
+    }
+    if ([invocation.command, ...(invocation.args ?? [])].some((a) => /^--admin\b/.test(a))) {
+      throw new MergeGuardError('--admin is never allowed');
+    }
+    assertCommandMatchesClass(writeClass, invocation);
+    if (writeClass === 'push') assertPushTarget(invocation, record);
+  }
   return {
     enabled: on,
+    check,
     async perform(writeClass, invocation, record) {
-      if (!WRITE_CLASSES.includes(writeClass)) {
-        throw new UnknownWriteClassError(`Unknown write class: ${writeClass}`);
-      }
-      if ([invocation.command, ...(invocation.args ?? [])].some((a) => /^--admin\b/.test(a))) {
-        throw new MergeGuardError('--admin is never allowed');
-      }
-      assertCommandMatchesClass(writeClass, invocation); // checked in a dry run too, so a bad command shows up early
-      if (writeClass === 'push') assertPushTarget(invocation, record);
+      check(writeClass, invocation, record);
       if (!on.has(writeClass)) return { executed: false, dryRun: true, invocation };
       if (writeClass === 'merge') guardMerge(invocation, record);
       const result = await runner(invocation);

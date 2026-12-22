@@ -23,15 +23,18 @@ const unquote = (value) => value.trim().replace(/^(["'])(.*)\1$/, '$2');
 
 /**
  * @param {string} yamlText contents of pds-products.yaml
- * @returns {{ ignored: Set<string>, mapped: Set<string>, ignoredProducts: Map<string, string[]> }}
- *   Lower-cased repository names. `mapped` holds every repo listed in any product.
+ * @returns {{ ignored: Set<string>, mapped: Set<string>, ignoredProducts: Map<string, string[]>, forked: Set<string> }}
+ *   Lower-cased repository names. `mapped` holds every repo listed in any product, and `forked` every repo in the
+ *   top-level `forked_repositories` list (forks of other projects, whether or not a product also lists them).
  */
 export function parseProductsConfig(yamlText) {
   const ignored = new Set();
   const mapped = new Set();
   const ignoredProducts = new Map();
+  const forked = new Set();
 
   let inProducts = false;
+  let inForked = false;
   let product = null;
   let productIgnored = false;
   let productRepos = [];
@@ -57,6 +60,12 @@ export function parseProductsConfig(yamlText) {
     if (/^\S/.test(line)) {
       closeProduct();
       inProducts = /^products:\s*$/.test(line);
+      inForked = /^forked_repositories:\s*$/.test(line);
+      continue;
+    }
+    if (inForked) {
+      const item = line.match(/^ {2}-\s+(.+?)\s*$/);
+      if (item) forked.add(unquote(item[1]).toLowerCase());
       continue;
     }
     if (!inProducts) continue;
@@ -82,7 +91,7 @@ export function parseProductsConfig(yamlText) {
   }
   closeProduct();
 
-  return { ignored, mapped, ignoredProducts };
+  return { ignored, mapped, ignoredProducts, forked };
 }
 
 /**
