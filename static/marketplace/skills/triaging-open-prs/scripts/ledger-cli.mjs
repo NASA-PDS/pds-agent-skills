@@ -6,6 +6,7 @@
 //   node ledger-cli.mjs show           --provider github --repo owner/name --number 12
 //   node ledger-cli.mjs should-post    ... --kind stale-nudge --sha <commit>
 //   node ledger-cli.mjs should-nudge   ... --last-activity <ISO time>
+//   node ledger-cli.mjs should-remind  ... --last-activity <ISO time> [--reping-days <n>]
 //   node ledger-cli.mjs record-comment ... --kind stale-nudge --sha <commit> [--url <url>] [--at <ISO time>]
 //   node ledger-cli.mjs record-run     ... --sha <commit> --route <route>
 //   node ledger-cli.mjs record-review  ... --sha <commit>   (a review of that commit is complete)
@@ -15,7 +16,8 @@
 //                                      (or --verifier-verdict <pass|fix|block|hold> --verifier-head <commit> in place of --verdict-file)
 //   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verdict-file <json>]
 //                                      [--provider github --repo owner/name --number 12 --kind <kind> --sha <commit>]
-//                                      [--activity-at <ISO time>]   (required with --kind stale-nudge)
+//                                      [--activity-at <ISO time>]   (required with --kind stale-nudge or review-reminder)
+//                                      [--reping-days <n>]          (review-reminder: idle days before a reminder, default 7)
 //                                      -- <gh|glab|git command>
 //   node ledger-cli.mjs question-add    --key <stable key> --text <question> [--recommendation <text>] [--link <url>]
 //   node ledger-cli.mjs question-answer --number <n> --answer <text>
@@ -35,9 +37,10 @@
 //
 // The ledger lives under $PR_SWARM_STATE_DIR (default $HOME/.pr-swarm).
 //
-// Exit codes: 0 yes/done/executed, 10 no (should-post and should-nudge: do not post; perform: already posted),
-//             11 merge guard rejected (reason on stderr), 12 dry run (the write class is not enabled, nothing ran),
-//             13 the command ran and failed, 2 bad usage or bad ledger, 1 unexpected failure.
+// Exit codes: 0 yes/done/executed, 10 no (should-post, should-nudge, should-remind: do not post; perform: already
+//             posted or no reminder due), 11 merge guard or scope rejected (reason on stderr), 12 dry run (the write
+//             class is not enabled, nothing ran), 13 the command ran and failed, 14 should-remind: the three reminders
+//             are used up, ask the user, 2 bad usage or bad ledger, 1 unexpected failure.
 
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -56,10 +59,12 @@ import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
 export class CliUsageError extends Error {}
 export class WriteCommandError extends Error {}
 
-export const EXIT = { OK: 0, NO: 10, REJECTED: 11, DRY_RUN: 12, COMMAND_FAILED: 13, USAGE: 2, FATAL: 1 };
+export const EXIT = {
+  OK: 0, NO: 10, REJECTED: 11, DRY_RUN: 12, COMMAND_FAILED: 13, ESCALATE: 14, USAGE: 2, FATAL: 1,
+};
 
 const COMMANDS = [
-  'show', 'should-post', 'should-nudge', 'record-comment', 'record-run', 'record-review', 'round-trip',
+  'show', 'should-post', 'should-nudge', 'should-remind', 'record-comment', 'record-run', 'record-review', 'round-trip',
   'guard-merge', 'perform', 'question-add', 'question-answer', 'question-list', 'summary-write',
 ];
 const ALLOWED_EXECUTABLES = new Set(['gh', 'glab', 'git']);
@@ -182,11 +187,22 @@ function describeOutcome(outcome, writeClass, invocation) {
   if (outcome.skipped === 'already-posted') {
     return { code: EXIT.NO, out: 'skip: already posted for this commit' };
   }
+  if (outcome.skipped === 'not-due') {
+    return { code: EXIT.NO, out: 'skip: no reminder is due' };
+  }
   if (outcome.dryRun) {
     const shown = [invocation.command, ...invocation.args].join(' ');
     return { code: EXIT.DRY_RUN, out: `dry run: ${writeClass} is not enabled (set PR_SWARM_WRITES); would run: ${shown}` };
   }
   return { code: EXIT.OK, out: String(outcome.result ?? '').trim() };
+}
+
+/** The reminder period in days from `--reping-days`, or undefined for the default. */
+function parseRepingDays(options) {
+  if (options['reping-days'] === undefined) return undefined;
+  const days = Number(options['reping-days']);
+  if (!(Number.isFinite(days) && days > 0)) throw new CliUsageError('--reping-days must be a positive number');
+  return days;
 }
 
 const THREAD_OWNER_QUERY = 'query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { pullRequest { number repository { nameWithOwner } } } } }';
@@ -319,13 +335,15 @@ async function performWrite(options, tail, {
   }
   need(options, 'sha');
   // A stale nudge repeats only after new activity on the PR, so it is keyed on that activity time, not the commit.
-  if (options.kind === 'stale-nudge') need(options, 'activity-at');
+  // A review reminder is keyed on that time too: it is due only when nobody acted since the swarm's last comment.
+  if (options.kind === 'stale-nudge' || options.kind === 'review-reminder') need(options, 'activity-at');
+  const repingDays = parseRepingDays(options);
   const locator = prLocator(options);
   assertTargetMatches(invocation, locator, { gitlabHost });
   const ledger = await Ledger.load({ dir: stateDir(env), ...locator });
   const outcome = await postComment({
     gate, ledger, writeClass, kind: options.kind, sha: options.sha, invocation, record, now: now(),
-    activityAt: options['activity-at'], completedAt: now,
+    activityAt: options['activity-at'], completedAt: now, repingDays,
   });
   return describeOutcome(outcome, writeClass, invocation);
 }
@@ -409,6 +427,17 @@ export async function run(argv, {
       return ledger.shouldNudge(options['last-activity'])
         ? { code: EXIT.OK, out: 'nudge' }
         : { code: EXIT.NO, out: 'skip: nudged since the last activity' };
+    }
+    case 'should-remind': {
+      need(options, 'last-activity');
+      if (Number.isNaN(Date.parse(options['last-activity']))) {
+        throw new CliUsageError('--last-activity must be an ISO time');
+      }
+      const state = ledger.reminderState({ lastActivityAt: options['last-activity'], now: now(), repingDays: parseRepingDays(options) });
+      const detail = state.since === null ? '' : ` (${state.reminders} of 3 reminders sent; no activity for ${state.idleDays} days since ${state.since})`;
+      if (state.action === 'remind') return { code: EXIT.OK, out: `remind${detail}` };
+      if (state.action === 'escalate') return { code: EXIT.ESCALATE, out: `escalate${detail}` };
+      return { code: EXIT.NO, out: `${state.action}${detail}` };
     }
     case 'record-comment': {
       need(options, 'kind', 'sha');

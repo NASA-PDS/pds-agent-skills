@@ -22,8 +22,16 @@ export class WriteShapeError extends Error {}
 export const WRITE_CLASSES = ['comment', 'update-branch', 'push', 'review', 'approval', 'merge'];
 export const COMMENT_KINDS = [
   'stale-nudge', 'ping-author', 'review', 'approval', 'update-summary', 'icebox-notice', 'hold-notice', 'approval-pending',
-  'thread-reply',
+  'thread-reply', 'review-reminder',
 ];
+
+// A reminder follows the swarm's own request to an author: a Request changes review, or a ping about failing checks
+// or a conflict. It is sent after this many days without a new commit or reply, at most three times, and then the
+// question goes to the user instead of another ping.
+const REMINDER_REQUEST_KINDS = ['review', 'ping-author'];
+export const DEFAULT_REPING_DAYS = 7;
+export const MAX_REMINDERS = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const REPO_RE = /^[\w.-]+(\/[\w.-]+)+$/;
 const PROVIDERS = new Set(['github', 'gitlab']);
@@ -115,12 +123,43 @@ export class Ledger {
    * Whether a comment may be posted. A stale nudge is keyed on the PR's last activity, so it can repeat after a
    * comment or review that does not change the head commit; every other kind is keyed on its kind and commit.
    */
-  canPost(kind, sha, activityAt) {
+  canPost(kind, sha, activityAt, { now, repingDays } = {}) {
+    if (kind === 'review-reminder') {
+      if (activityAt === undefined || Number.isNaN(Date.parse(activityAt))) {
+        throw new LedgerError('A review-reminder needs the PR last activity time as an ISO time');
+      }
+      return this.reminderState({ lastActivityAt: activityAt, now: now ?? Date.now(), repingDays }).action === 'remind';
+    }
     if (kind !== 'stale-nudge') return this.shouldPost(kind, sha);
     if (activityAt === undefined || Number.isNaN(Date.parse(activityAt))) {
       throw new LedgerError('A stale-nudge needs the PR last activity time as an ISO time');
     }
     return this.shouldNudge(activityAt);
+  }
+
+  /**
+   * Whether the author of this PR is due a reminder of the swarm's own request.
+   * - `none`: the swarm has made no request on this PR.
+   * - `wait`: the author acted after the swarm's last comment, or the idle period has not passed yet.
+   * - `remind`: no new commit or reply for `repingDays` since the swarm's last comment, and fewer than three reminders
+   *   have followed this request.
+   * - `escalate`: the same, but the three reminders are used up. The user decides; the swarm does not ping again.
+   * A new request (a review or a ping) starts the count again. The activity time is the PR's `updatedAt`, which the
+   * swarm's own comment moves too, so comments are recorded after they are posted and compared with `>`.
+   * @param {{lastActivityAt: string, now: number, repingDays?: number}} input
+   * @returns {{action: string, reminders: number, since: string|null, idleDays: number}}
+   */
+  reminderState({ lastActivityAt, now, repingDays = DEFAULT_REPING_DAYS }) {
+    if (!(Number.isFinite(repingDays) && repingDays > 0)) throw new LedgerError('repingDays must be a positive number');
+    const times = (kinds) => this.data.comments.filter((c) => kinds.includes(c.kind)).map((c) => Date.parse(c.postedAt));
+    const lastRequest = Math.max(...times(REMINDER_REQUEST_KINDS), -Infinity);
+    if (lastRequest === -Infinity) return { action: 'none', reminders: 0, since: null, idleDays: 0 };
+    const reminders = times(['review-reminder']).filter((t) => t > lastRequest).length;
+    const lastSwarm = Math.max(lastRequest, ...times(['review-reminder']));
+    const idleDays = Math.floor((now - lastSwarm) / DAY_MS);
+    const base = { reminders, since: new Date(lastSwarm).toISOString(), idleDays };
+    if (Date.parse(lastActivityAt) > lastSwarm || now - lastSwarm < repingDays * DAY_MS) return { action: 'wait', ...base };
+    return { action: reminders < MAX_REMINDERS ? 'remind' : 'escalate', ...base };
   }
 
   /** A stale nudge is posted again only after new activity, so none since the last nudge. */
@@ -632,13 +671,15 @@ export function createWriteGate({ enabled = [], runner }) {
  *   the comment itself, so the swarm's own nudge is not counted as new activity that earns another nudge.
  */
 export async function postComment({
-  gate, ledger, kind, sha, invocation, record, now, writeClass = 'comment', activityAt, completedAt,
+  gate, ledger, kind, sha, invocation, record, now, writeClass = 'comment', activityAt, completedAt, repingDays,
 }) {
   // The check, the post, and the record happen under one lock, and the ledger is re-read inside it, so two
   // runs on the same PR cannot both see "not posted yet" and both post.
   return ledger.withLock(async () => {
     await ledger.reload();
-    if (!ledger.canPost(kind, sha, activityAt)) return { executed: false, skipped: 'already-posted' };
+    if (!ledger.canPost(kind, sha, activityAt, { now, repingDays })) {
+      return { executed: false, skipped: kind === 'review-reminder' ? 'not-due' : 'already-posted' };
+    }
     const outcome = await gate.perform(writeClass, invocation, record);
     if (outcome.executed) {
       const postedAt = new Date(completedAt ? completedAt() : now).toISOString();

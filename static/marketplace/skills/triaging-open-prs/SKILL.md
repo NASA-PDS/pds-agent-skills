@@ -165,12 +165,27 @@ For a draft idle for `--stale-days` or more, `pr-triage` posts one comment that 
 Posted by an agent working for @USER.
 ```
 
-`USER` is the login of the person who directs the run. Every comment the swarm posts that is not an approval carries this closing line: nudges and `ping-author` comments. Approvals carry the longer statement described under Approvals.
+`USER` is the login of the person who directs the run. Every comment the swarm posts that is not an approval carries this closing line: nudges, `ping-author` comments, and reminders. Approvals carry the longer statement described under Approvals.
 
 - The first run only proposes the comments (dry run). Posting requires the user's go-ahead and honors a batch size the user sets, for example 10 per run.
 - A PR gets a nudge only if the ledger shows none was posted since its last activity. After a nudge, the PR is nudged again only when new activity occurs and it then goes idle for `--stale-days` again.
 - The user's own stale drafts are nudged like any other. A draft the user wants left open for now goes on the keep-open list (`--keep-open-file`); it is nudged only after `--stale-days` plus 30 more days idle.
 - The report lists every stale PR, drafts and non-drafts, ordered by idle days.
+
+## Reminders
+
+When the swarm has asked an author for something (a Request changes review, or a ping about failing checks or a merge conflict) and nothing has happened, it asks again instead of letting the PR sit.
+
+- **When.** The ledger holds the swarm's own comments. A reminder is due when the PR has had no new commit and no reply for 7 days (`--reping-days`) since the swarm's last comment on it: the request, or the previous reminder. If anyone acted after that comment (the PR's last activity is later than the comment), nothing is due.
+- **How many.** One reminder per idle period, at most three after each request. When the three are used up and the author is still silent, the swarm does not ping again: `should-remind` exits 14 (`escalate`), and the manager asks the user as a numbered question (key `reping-exhausted:<owner/repo>#<number>`, so it is asked once). A new request from the swarm starts the count again.
+- **Who.** Only authors the swarm asked: a PR the ledger shows no request on is never reminded. The user's own PRs go to `pr-update`, not to a reminder. A first-time contributor (`firstTimeContributor` in the record) is left to the maintainers.
+- **Text.** Posted as `--kind review-reminder`, once per idle period (`--activity-at` is the PR's `updatedAt`; the ledger records the reminder after it is posted, so the swarm's own comment is not counted as activity):
+
+```
+@AUTHOR a change was requested on this PR N days ago (YYYY-MM-DD) and there has been no new commit or reply since. Please address it, or reply with what you need or when to expect an update. Reminder K of 3.
+
+Posted by an agent working for @USER.
+```
 
 ## Ledger
 
@@ -190,7 +205,7 @@ State is kept per PR in a JSON file under `$PR_SWARM_STATE_DIR` (default `$HOME/
 }
 ```
 
-Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `update-summary`, `icebox-notice`, `hold-notice`, `approval-pending`, `thread-reply`. Every agent reads the ledger before it posts and writes it after. A comment of the same `kind` for the same commit is never posted twice, except a `stale-nudge`, which is keyed on the PR's last activity (see `perform`). `roundTrips` counts completed review and update cycles. `lastSeenSha` moves on every triage run; `lastReviewedSha` moves only when a review of that commit is complete (`record-review`), so the reviewer's "changes since the last review" is never cut short by a triage run.
+Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `update-summary`, `icebox-notice`, `hold-notice`, `approval-pending`, `thread-reply`, `review-reminder`. Every agent reads the ledger before it posts and writes it after. A comment of the same `kind` for the same commit is never posted twice, except a `stale-nudge`, which is keyed on the PR's last activity, and a `review-reminder`, which is due only after an idle period (see Reminders and `perform`). `roundTrips` counts completed review and update cycles. `lastSeenSha` moves on every triage run; `lastReviewedSha` moves only when a review of that commit is complete (`record-review`), so the reviewer's "changes since the last review" is never cut short by a triage run.
 
 `scripts/ledger.mjs` implements this ledger and the write gate as a tested Node module: `Ledger` (load, save, `shouldPost`, `shouldNudge`, `recordComment`), `createWriteGate` (a write class that is not enabled is a dry run and never reaches the runner), `postComment` (post once per kind and commit), and `guardMerge` (rejects `--admin` and any PR that is not a GitHub, non-release, non-infrastructure PR routed to `merge`).
 
@@ -212,13 +227,14 @@ Agents call the module through `scripts/ledger-cli.mjs` instead of applying thes
 
 | Command | Extra options | Exit code |
 |---|---|---|
-| `perform` | `--class <write class> [--record-file <json> [--provider <p> --repo <r> --number <n>] --verdict-file <json>] [--kind <kind> --sha <commit> [--activity-at <ISO time>]] -- <command>` | 0 ran, 10 comment already posted, 11 merge rejected, 12 dry run (class not enabled), 13 the command failed |
+| `perform` | `--class <write class> [--record-file <json> [--provider <p> --repo <r> --number <n>] --verdict-file <json>] [--kind <kind> --sha <commit> [--activity-at <ISO time>] [--reping-days <n>]] -- <command>` | 0 ran, 10 comment already posted or no reminder due, 11 merge or scope rejected, 12 dry run (class not enabled), 13 the command failed |
 | `question-add` | `--key <stable key> --text <question> [--recommendation <text>] [--link <url>]` | 0, prints `asked: <number>`, `already open: <number>`, or `already answered: <number>` |
 | `question-answer` | `--number <n> --answer <text>` | 0 closed; the number is never reused |
 | `question-list` | none | 0, prints the open questions as JSON |
 | `summary-write` | `--input <json with prs and blocked>` | 0, prints the run summary and the file it saved |
 | `should-post` | `--kind <kind> --sha <commit>` | 0 post, 10 skip: already posted for this commit |
 | `should-nudge` | `--last-activity <ISO time>` | 0 nudge, 10 skip: nudged since the last activity |
+| `should-remind` | `--last-activity <ISO time> [--reping-days <n>]` | 0 remind, 10 `none` (the swarm asked nothing) or `wait` (not due, or the author acted), 14 `escalate` (three reminders sent: ask the user). The output says how many reminders were sent and how long the PR has been idle |
 | `record-comment` | `--kind <kind> --sha <commit> [--url <url>] [--at <ISO time>]` | 0 recorded |
 | `record-run` | `--sha <commit> --route <route>` | 0 recorded |
 | `record-review` | `--sha <commit>` | 0 recorded: a review of that commit has actually been posted. Never run it after a dry run, because a proposed review has not happened |
