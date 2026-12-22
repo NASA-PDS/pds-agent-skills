@@ -397,6 +397,32 @@ describe('#74 outside contributors', () => {
     const rec = githubRecord('approvedClean');
     assert.equal(rec.outsideContributor, false);
   });
+
+  it('marks a first-time contributor, whom the maintainers follow up with themselves', () => {
+    for (const association of ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER']) {
+      assert.equal(githubRecordPatched('approvedClean', { authorAssociation: association }).firstTimeContributor, true, association);
+    }
+    for (const association of ['CONTRIBUTOR', 'MEMBER', 'NONE']) {
+      assert.equal(githubRecordPatched('approvedClean', { authorAssociation: association }).firstTimeContributor, false, association);
+    }
+  });
+});
+
+describe('#74 where a PR\'s branch lives', () => {
+  it('is the PR\'s own repository for a branch in the same repository', () => {
+    const rec = githubRecord('approvedClean');
+    assert.equal(rec.isCrossRepository, false);
+    assert.equal(rec.headRepo, 'example-org/example-app');
+  });
+
+  it('is the author\'s fork for a cross-repository PR', () => {
+    const rec = githubRecordPatched('approvedClean', {
+      isCrossRepository: true, maintainerCanModify: true, headRepositoryOwner: { login: 'contributor' }, headRepository: { name: 'example-app' },
+    });
+    assert.equal(rec.isCrossRepository, true);
+    assert.equal(rec.headRepo, 'contributor/example-app');
+    assert.equal(rec.maintainerCanModify, true);
+  });
 });
 
 describe('#74 the keep-open list and the user\'s own drafts', () => {

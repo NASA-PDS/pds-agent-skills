@@ -650,6 +650,37 @@ describe('#78 a push goes only to the PR branch', () => {
     }
   });
 
+  it('pushes a fork branch only when the author allowed maintainer edits, and a same-repository branch always', () => {
+    const pushWith = (extra) => assertPushTarget({ command: 'git', args: ['push', 'origin', 'feature/retry-backoff'] }, { ...record, ...extra });
+    assert.doesNotThrow(() => pushWith({ isCrossRepository: false, maintainerCanModify: false }));
+    assert.doesNotThrow(() => pushWith({ isCrossRepository: true, maintainerCanModify: true }));
+    assert.throws(() => pushWith({ isCrossRepository: true, maintainerCanModify: false }), /did not allow maintainer edits/);
+    assert.throws(() => pushWith({ isCrossRepository: true }), /did not allow maintainer edits/);
+  });
+
+  it('needs a verifier pass or fix for the current head to push to someone else\'s PR, and none for the user\'s own', () => {
+    const base = { ...record, repo: REPO, number: 12, head: SHA };
+    const pushWith = (extra) => assertPushTarget({ command: 'git', args: ['push', 'origin', 'feature/retry-backoff'] }, { ...base, ...extra });
+    assert.doesNotThrow(() => pushWith({ mine: true }));
+    assert.doesNotThrow(() => pushWith({ mine: false, verifierVerdict: 'pass', verifierHead: SHA }));
+    assert.doesNotThrow(() => pushWith({ mine: false, verifierVerdict: 'fix', verifierHead: SHA, verifierPr: `${REPO}#12` }));
+    for (const extra of [
+      {}, { verifierVerdict: 'block', verifierHead: SHA }, { verifierVerdict: 'hold', verifierHead: SHA },
+      { verifierVerdict: 'pass' }, { verifierVerdict: 'pass', verifierHead: NEW_SHA }, { verifierVerdict: 'pass', verifierHead: SHA, verifierPr: `${REPO}#13` },
+    ]) {
+      assert.throws(() => pushWith({ mine: false, ...extra }), WriteShapeError, JSON.stringify(extra));
+    }
+  });
+
+  it('expects origin in the worktree to be the fork for a fork PR, and the PR\'s own repository otherwise', () => {
+    const fork = { provider: 'github', repo: REPO, headRepo: 'contributor/example-app' };
+    assert.doesNotThrow(() => assertPushRemote('git@github.com:contributor/example-app.git', fork));
+    assert.throws(() => assertPushRemote(`git@github.com:${REPO}.git`, fork), /not github.com\/contributor\/example-app/);
+    const same = { provider: 'github', repo: REPO, headRepo: REPO };
+    assert.doesNotThrow(() => assertPushRemote(`git@github.com:${REPO}.git`, same));
+    assert.throws(() => assertPushRemote('git@github.com:contributor/example-app.git', same), WriteShapeError);
+  });
+
   it('accepts the PR branch, spelled the ways git allows', () => {
     assert.doesNotThrow(() => push('push', 'origin', 'feature/retry-backoff'));
     assert.doesNotThrow(() => push('push', '-u', 'origin', 'feature/retry-backoff'));

@@ -133,7 +133,18 @@ A PR is held, not rejected, when something outside it has to change first.
 
 ## Outside contributors
 
-An author whose association with the organization is not member or owner is an outside contributor (`outsideContributor` in the record). When such a PR lacks tests, the swarm asks the author to add them in its Request changes review (E7). `pr-update` never writes tests for an outside contributor's PR, and it pushes to their branch only for a minor fix on a branch that allows maintainer edits.
+An author whose association with the organization is not member or owner is an outside contributor (`outsideContributor` in the record). When such a PR lacks tests, the swarm asks the author to add them in its Request changes review (E7). `pr-update` never writes tests for an outside contributor's PR; it pushes to their branch only under the rules in "Pushing to someone else's PR".
+
+## Pushing to someone else's PR
+
+`pr-update` pushes to the user's own PRs, and to someone else's PR when every one of these holds:
+
+1. The repository is a PDS EN product (see Scope). Other nodes' repositories, forks, and unknown products are never pushed to.
+2. The change is small (documentation, wording, title, template sections, typos, an issue link, formatting, a few lines) or directly answers a Copilot or other reviewer comment on that PR.
+3. The agent is confident: the verifier verdict is `pass`, or `fix` with only fix-level findings, for the PR's current head; `pr-team-manager` signed off on the change; and the repository's own tests pass in the worktree. A `block` or `hold` verdict never allows a push.
+4. The branch is pushable. A branch in the PR's own repository is, because maintainers have write access there (GitHub reports `maintainerCanModify` as false for such a branch, and that does not matter). A fork's branch is pushable only when the author allowed maintainer edits.
+
+`perform --class push` enforces what the code can check: the scope, a verifier verdict of `pass` or `fix` that names this PR and its current head (given with `--verdict-file`; the user's own PRs need none), the fork rule, a refspec that starts from `HEAD`, and the push going only to the PR's own branch with no force. The `origin` of the worktree must be the repository that holds the branch: the PR's repository, or the author's fork (`headRepo` in the record) for a cross-repository PR. The size of the change and the manager's sign-off are judgments recorded in `pr-update`'s report. Nothing here pushes unless the user listed `push` in `PR_SWARM_WRITES`.
 
 ## Review and update loop
 

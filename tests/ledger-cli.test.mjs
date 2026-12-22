@@ -17,6 +17,9 @@ const execFileAsync = promisify(execFile);
 const SHA = '1111111111111111111111111111111111111111';
 const NEW_SHA = '2222222222222222222222222222222222222222';
 const PR = ['--provider', 'github', '--repo', 'example-org/example-app', '--number', '12'];
+// The fixture PR is written by `alice-dev`. With `me: alice-dev` it is the user's own PR; with the default options it is
+// someone else's, and a push to it needs a verifier verdict.
+const OWN = { ...OPTIONS, me: 'alice-dev' };
 
 let dir;
 
@@ -382,8 +385,8 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
     remoteUrl,
     now: () => NOW,
   });
-  const verdictFile = async (extra = {}) => {
-    const file = path.join(dir, 'verdict.json');
+  const verdictFile = async (extra = {}, name = 'verdict') => {
+    const file = path.join(dir, `${name}.json`);
     await writeFile(file, JSON.stringify({
       pr: 'example-org/example-app#12', standardsVersion: '0.2.0', verdict: 'pass', headSha: SHA, findings: [], ...extra,
     }));
@@ -442,7 +445,7 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   it('pushes only to the PR branch: the record names it, and a push to main is refused even with push enabled', async () => {
     const calls = [];
     const runner = async (invocation) => { calls.push(invocation); return 'pushed'; };
-    const file = await triageFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await triageFile(classify(githubRecord('approvedClean'), OWN));
     const locator = ['--record-file', file, ...PR];
     const toBranch = ['--class', 'push', ...locator, '--', 'git', '-C', '/work/tree', 'push', 'origin', 'feature/retry-backoff'];
     const toMain = ['--class', 'push', ...locator, '--', 'git', '-C', '/work/tree', 'push', 'origin', 'main'];
@@ -457,7 +460,7 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   it('refuses a push when origin in the worktree is not the PR repository, in a dry run too, and never runs it', async () => {
     const calls = [];
     const runner = async (invocation) => { calls.push(invocation); return 'pushed'; };
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const push = ['--class', 'push', '--record-file', file, ...PR, '--', 'git', '-C', '/work/other', 'push', 'origin', 'feature/retry-backoff'];
     const looked = [];
     const remoteOf = (url) => async (directory) => { looked.push(directory); return url; };
@@ -474,13 +477,37 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
   it('refuses a push option that can push more than the one branch', async () => {
     const calls = [];
     const runner = async (invocation) => { calls.push(invocation); return 'pushed'; };
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
-    const withOption = (option) => ['--class', 'push', '--record-file', file, ...PR, '--', 'git', 'push', option, 'origin', 'feature/retry-backoff'];
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
+    const withOption =(option) => ['--class', 'push', '--record-file', file, ...PR, '--', 'git', 'push', option, 'origin', 'feature/retry-backoff'];
     for (const option of ['--follow-tags', '--tags', '--all', '--no-verify']) {
       await assert.rejects(perform(withOption(option), { writes: 'push', runner }), WriteShapeError, option);
     }
     assert.equal((await perform(withOption('-u'), { writes: 'push', runner })).code, EXIT.OK);
     assert.equal(calls.length, 1);
+  });
+
+  it('pushes to someone else\'s PR only with a verifier verdict of pass or fix for its current head', async () => {
+    const calls = [];
+    const runner = async (invocation) => { calls.push(invocation); return 'pushed'; };
+    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS)); // someone else's PR
+    const push = (...verdict) => ['--class', 'push', '--record-file', file, ...PR, ...verdict, '--', 'git', 'push', 'origin', 'feature/retry-backoff'];
+    const fix = { verdict: 'fix', findings: [{ id: 'T1', severity: 'FIX', evidence: 'the title is vague' }] };
+    const block = { verdict: 'block', findings: [{ id: 'E1', severity: 'BLOCK', evidence: 'no tests' }] };
+    const hold = { verdict: 'hold', waitingFor: 'a library release' };
+    assert.equal((await perform(push('--verdict-file', await verdictFile({}, 'pass')), { writes: 'push', runner })).code, EXIT.OK);
+    assert.equal((await perform(push('--verdict-file', await verdictFile(fix, 'fix')), { writes: 'push', runner })).code, EXIT.OK);
+    assert.equal(calls.length, 2);
+    for (const [label, args, expected] of [
+      ['no verdict at all', push(), /pass or fix for its current head, not none/],
+      ['a block verdict', push('--verdict-file', await verdictFile(block, 'block')), /not block/],
+      ['a hold verdict', push('--verdict-file', await verdictFile(hold, 'hold')), /not hold/],
+      ['a verdict for an earlier commit', push('--verdict-file', await verdictFile({ headSha: NEW_SHA }, 'earlier')), /different commit/],
+      ['a verdict written for another PR', push('--verdict-file', await verdictFile({ pr: 'example-org/example-app#13' }, 'other')), /is for example-org\/example-app#13/],
+    ]) {
+      await assert.rejects(perform(args, { writes: 'push', runner }), expected, label);
+      await assert.rejects(perform(args, { runner }), expected, `${label} in a dry run`);
+    }
+    assert.equal(calls.length, 2, 'nothing else ran');
   });
 
   it('merges only with a verdict for this PR: a pass written for another PR is refused even on the same head commit', async () => {
@@ -724,7 +751,7 @@ describe('#78 ledger command line: a review, an approval, and a thread reply are
 
   it('still lets push and merge run without a ledger key', async () => {
     const runner = recording();
-    const file = await recordFile(classify(githubRecord('approvedClean'), OPTIONS));
+    const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const push = ['--class', 'push', '--record-file', file, ...PR, '--', 'git', 'push', 'origin', 'feature/retry-backoff'];
     assert.equal((await perform(push, { writes: 'push', runner })).code, EXIT.OK);
   });

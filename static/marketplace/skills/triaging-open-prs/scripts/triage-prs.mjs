@@ -316,7 +316,8 @@ export async function fetchIceboxIssues(prRepo, closingRefs = [], api = undefine
 /** Load one GitHub PR and normalize it; used by triage and by `perform` to re-check a PR before a merge. */
 export async function loadGithub(repo, number) {
   const fields = 'number,title,author,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,'
-    + 'reviewDecision,latestReviews,reviewRequests,maintainerCanModify,commits,statusCheckRollup,'
+    + 'reviewDecision,latestReviews,reviewRequests,maintainerCanModify,isCrossRepository,headRepository,headRepositoryOwner,'
+    + 'commits,statusCheckRollup,'
     + 'closingIssuesReferences,body,url,createdAt,updatedAt';
   const view = () => cli('gh', ['pr', 'view', String(number), '--repo', repo, '--json', fields]);
   let pr = await view();
@@ -403,8 +404,13 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
     outsideContributor: pr.authorAssociation ? !['MEMBER', 'OWNER'].includes(pr.authorAssociation) : false,
     // A first PR to the repository: the swarm leaves the follow-up (reminders included) to the maintainers.
     firstTimeContributor: ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'].includes(pr.authorAssociation),
-    // Whether a maintainer may push to the PR's branch; `pr-update` pushes to someone else's branch only if so.
+    // Whether a maintainer may push to the PR's branch. It matters for a fork's branch: `pr-update` pushes there only
+    // when it is true. A branch in the PR's own repository is pushable by anyone with write access to it.
     maintainerCanModify: Boolean(pr.maintainerCanModify),
+    isCrossRepository: Boolean(pr.isCrossRepository),
+    // The repository that holds the PR's branch: the fork for a cross-repository PR, otherwise the PR's own repository.
+    headRepo: pr.isCrossRepository && pr.headRepositoryOwner?.login && pr.headRepository?.name
+      ? `${pr.headRepositoryOwner.login}/${pr.headRepository.name}` : repo,
   };
 }
 

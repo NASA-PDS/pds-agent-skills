@@ -459,9 +459,29 @@ export function parseRemoteUrl(url) {
 export function assertPushRemote(remoteUrl, record, gitlabHost) {
   const remote = parseRemoteUrl(remoteUrl);
   const expectedHost = record.provider === 'gitlab' ? gitlabHost?.toLowerCase() : 'github.com';
-  if (!remote || !expectedHost || remote.host !== expectedHost || remote.repo !== String(record.repo).toLowerCase()) {
+  // The branch lives in the PR's own repository, or in the author's fork for a cross-repository PR.
+  const expectedRepo = String(record.headRepo ?? record.repo).toLowerCase();
+  if (!remote || !expectedHost || remote.host !== expectedHost || remote.repo !== expectedRepo) {
     const where = remote ? `${remote.host}/${remote.repo}` : 'an unreadable remote';
-    throw new WriteShapeError(`origin in the worktree is ${where}, not ${expectedHost ?? 'a known host'}/${String(record.repo).toLowerCase()}`);
+    throw new WriteShapeError(`origin in the worktree is ${where}, not ${expectedHost ?? 'a known host'}/${expectedRepo}`);
+  }
+}
+
+/**
+ * Throw unless a push to someone else's PR is backed by the verifier: a `pass` or a `fix` verdict (fix-only findings)
+ * for the PR's current head. A `block` or `hold`, no verdict, or a verdict for another commit or PR is not enough, so
+ * the swarm never pushes to a branch the verifier has not cleared. The user's own PRs need no verdict.
+ */
+function assertPushIsVerified(record) {
+  if (!['pass', 'fix'].includes(record.verifierVerdict)) {
+    throw new WriteShapeError(`A push to someone else's PR needs a pr-verifier verdict of pass or fix for its current head, not ${record.verifierVerdict ?? 'none'}`);
+  }
+  if (!record.verifierHead || record.verifierHead !== record.head) {
+    throw new WriteShapeError("The pr-verifier verdict covers a different commit than the PR's current head");
+  }
+  const thisPr = `${record.repo}#${record.number}`;
+  if (record.verifierPr !== undefined && record.verifierPr.toLowerCase() !== thisPr.toLowerCase()) {
+    throw new WriteShapeError(`The pr-verifier verdict is for ${record.verifierPr}, not ${thisPr}`);
   }
 }
 
@@ -479,6 +499,12 @@ export function assertPushTarget(invocation, record) {
   const branch = record?.headRef;
   if (!branch) throw new WriteShapeError('A push needs the PR record (--record-file), so its target can be checked against the PR branch');
   if (PROTECTED_BRANCH_RE.test(branch)) throw new WriteShapeError(`A push never targets the protected branch ${branch}`);
+  // A branch in the PR's own repository can be pushed by anyone with write access to it. A fork's branch only when
+  // the author allowed maintainer edits.
+  if (record.isCrossRepository === true && record.maintainerCanModify !== true) {
+    throw new WriteShapeError("This PR's branch is in a fork whose author did not allow maintainer edits, so it cannot be pushed to");
+  }
+  if (record.mine === false) assertPushIsVerified(record);
   // Only these options. Anything else can push more than the one branch (--follow-tags, --tags, --all), push to a
   // different remote (--repo), or skip the hooks (--no-verify).
   const unsupported = argv.slice(2).find((a) => a.startsWith('-') && !ALLOWED_PUSH_OPTIONS.has(a));
