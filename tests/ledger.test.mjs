@@ -9,6 +9,7 @@ import {
   assertCommandMatchesClass, assertPushRemote, assertPushTarget, assertTargetMatches, createWriteGate, guardMerge, ledgerPath,
   parseRemoteUrl, postComment, pushDirectory, reclaimStaleLock, stateDir, validateVerdict,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
+import { LockLostError, renewFileLock, withFileLock } from '../static/marketplace/skills/triaging-open-prs/scripts/file-lock.mjs';
 import { NOW, OPTIONS, githubRecord, gitlabRecord } from './helpers.mjs';
 
 const SHA = '1111111111111111111111111111111111111111';
@@ -436,6 +437,43 @@ describe('#78 each write class runs only its own commands', () => {
     }
   });
 
+  it('reads the endpoint the way gh does: a review-shaped value anywhere else does not count', () => {
+    const reviews = `repos/${REPO}/pulls/12/reviews`;
+    const other = `repos/${REPO}/issues/12/comments`;
+    // The review path is a form field, a header value, or a file name; the endpoint gh would POST to is another one.
+    assert.throws(() => run('review', 'gh', 'api', '--method', 'POST', '-f', `note=${reviews}`, other), /exactly one endpoint/);
+    assert.throws(() => run('review', 'gh', 'api', '--method', 'POST', '--input', reviews, 'user'), WriteShapeError);
+    assert.throws(() => run('review', 'gh', 'api', '--method', 'POST', '--jq', reviews, other), WriteShapeError);
+    // Two endpoints: gh would use the first, so the check names exactly one.
+    assert.throws(() => run('review', 'gh', 'api', '--method', 'POST', reviews, other), /exactly one endpoint/);
+    assert.throws(() => run('review', 'gh', 'api', '--method', 'POST'), /exactly one endpoint/);
+  });
+
+  it('rejects every gh api option a swarm write has no use for', () => {
+    const reviews = `repos/${REPO}/pulls/12/reviews`;
+    for (const extra of [
+      ['--hostname', 'ghe.example.com'], ['--hostname=ghe.example.com'], ['-H', 'X-HTTP-Method-Override: DELETE'],
+      ['--header', 'Accept: x'], ['--paginate'], ['--cache', '1h'], ['-p', 'x'], ['-t', '{{.}}'], ['--template', '{{.}}'], ['--verbose'],
+    ]) {
+      assert.throws(() => run('review', 'gh', 'api', '--method', 'POST', reviews, ...extra), WriteShapeError, extra.join(' '));
+    }
+    for (const [flag, value] of [['-f', 'body=x'], ['-F', 'body=@/tmp/b.md'], ['--raw-field', 'body=x'], ['--field', 'body=x'], ['--jq', '.id']]) {
+      assert.doesNotThrow(() => run('review', 'gh', 'api', '--method', 'POST', reviews, flag, value), flag);
+    }
+    assert.doesNotThrow(() => run('review', 'gh', 'api', '-XPOST', reviews, '-fbody=x', '--silent'));
+    assert.doesNotThrow(() => run('review', 'gh', 'api', '--method=POST', reviews, '--input', '/tmp/review.json'));
+  });
+
+  it('takes the PR a gh api call acts on from its endpoint, not from another argument', () => {
+    const locator = { repo: REPO, number: 12 };
+    const target = (...args) => assertTargetMatches({ command: 'gh', args: ['api', ...args] }, locator, {});
+    const mine = `repos/${REPO}/pulls/12/reviews`;
+    assert.doesNotThrow(() => target('--method', 'POST', mine));
+    // The locator's review path is in a field, but the endpoint is another PR in another repository.
+    assert.throws(() => target('--method', 'POST', '-f', `path=${mine}`, 'repos/example-org/other-app/pulls/12/reviews'), WriteShapeError);
+    assert.throws(() => target('--method', 'POST', '--hostname', 'ghe.example.com', mine), WriteShapeError);
+  });
+
   it('requires a command to act on the PR the locator names', () => {
     const locator = { repo: REPO, number: 12 };
     const target = (command, ...args) => assertTargetMatches({ command, args }, locator, { gitlabHost: 'git.example.com' });
@@ -552,11 +590,65 @@ describe('#78 the per-PR lock is never taken from a live run', () => {
     await ledger.releaseLock(lock);
     await assert.rejects(readFile(lockPath()), { code: 'ENOENT' });
   });
+
+  /** One run holds the lock for `holdMs`; a second run starts waiting `delayMs` later. Returns the most inside at once. */
+  async function overlap({ holdMs, delayMs, options }) {
+    let inside = 0;
+    let mostAtOnce = 0;
+    const hold = (ms) => withFileLock(lockPath(), async () => {
+      inside += 1;
+      mostAtOnce = Math.max(mostAtOnce, inside);
+      await sleep(ms);
+      inside -= 1;
+    }, 5000, options);
+    await Promise.all([hold(holdMs), sleep(delayMs).then(() => hold(10))]);
+    return mostAtOnce;
+  }
+
+  it('renews the lock while a long run holds it, so another run never takes it over', async () => {
+    // The run holds the lock for four times the stale limit; the heartbeat keeps the lock fresh the whole time.
+    assert.equal(await overlap({ holdMs: 600, delayMs: 100, options: { staleMs: 150, heartbeatMs: 30 } }), 1);
+  });
+
+  it('would lose the lock without renewal: the control for the test above', async () => {
+    // Same run, heartbeat effectively off: the second run finds the lock stale and takes it while the first is inside.
+    assert.equal(await overlap({ holdMs: 600, delayMs: 100, options: { staleMs: 150, heartbeatMs: 1e9 } }), 2);
+  });
+
+  it('reports a lock that was taken over while the run held it', async () => {
+    await assert.rejects(
+      withFileLock(lockPath(), async () => {
+        await writeFile(lockPath(), 'another-run'); // another run took over the lock
+        await sleep(150);
+      }, 1000, { staleMs: 60 * 1000, heartbeatMs: 20 }),
+      LockLostError,
+    );
+    assert.equal(await readFile(lockPath(), 'utf8'), 'another-run', 'the other run lock is left alone');
+  });
+
+  it('does not touch a lock that carries another run token when renewing', async () => {
+    const lock = { lockFile: lockPath(), token: 'mine' };
+    await writeFile(lockPath(), 'another-run');
+    assert.equal(await renewFileLock(lock), false);
+    await writeFile(lockPath(), 'mine');
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    await utimes(lockPath(), old, old);
+    assert.equal(await renewFileLock(lock), true);
+    assert.ok(Date.now() - (await stat(lockPath())).mtimeMs < 5000, 'the lock was touched');
+  });
 });
 
 describe('#78 a push goes only to the PR branch', () => {
   const record = { headRef: 'feature/retry-backoff' };
   const push = (...argv) => assertPushTarget({ command: 'git', args: argv }, record);
+
+  it('starts a colon refspec from HEAD only: any other source would push history that is not the PR checkout', () => {
+    assert.doesNotThrow(() => push('push', 'origin', 'HEAD:feature/retry-backoff'));
+    assert.doesNotThrow(() => push('push', 'origin', 'HEAD:refs/heads/feature/retry-backoff'));
+    for (const source of ['local-unreviewed-branch', 'main', 'abc1234', 'refs/tags/v1', 'feature/other', 'HEAD~1', '']) {
+      assert.throws(() => push('push', 'origin', `${source}:feature/retry-backoff`), /starts from HEAD/, source || 'empty source');
+    }
+  });
 
   it('accepts the PR branch, spelled the ways git allows', () => {
     assert.doesNotThrow(() => push('push', 'origin', 'feature/retry-backoff'));

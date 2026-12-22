@@ -368,6 +368,9 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
   const changedAfterApproval = approvedAt === null ? [] : (pr.commits ?? []).filter(
     (c) => c.committedDate > approvedAt && !verifiedBaseMerges.has(c.oid));
   const staleApproval = changedAfterApproval.length > 0;
+  // An approved PR whose approval has no usable time cannot be compared with its commits, so nothing proves the
+  // approval is current. That is "unverifiable", never "current".
+  const approvalTimeUsable = approvedAt !== null && Number.isFinite(Date.parse(approvedAt));
   return {
     provider: 'github', repo, number: pr.number, title: pr.title, url: pr.url,
     author: pr.author?.login ?? 'unknown', isDraft: pr.isDraft, head: pr.headRefOid,
@@ -378,7 +381,8 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
     conflicting: pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY',
     behind: pr.mergeStateStatus === 'BEHIND',
     mergeClean: pr.mergeStateStatus === 'CLEAN', mergeState: pr.mergeStateStatus,
-    staleApproval, approvalFreshnessKnown: true, unresolvedDiscussions: threads.count > 0,
+    staleApproval, approvalFreshnessKnown: pr.reviewDecision !== 'APPROVED' || approvalTimeUsable,
+    unresolvedDiscussions: threads.count > 0,
     unresolvedThreadCount: threads.count, unresolvedThreadAuthors: threads.authors ?? [],
     unresolvedThreadIds: threads.threadIds ?? [],
     hasLinkedIssue: (pr.closingIssuesReferences ?? []).length > 0,

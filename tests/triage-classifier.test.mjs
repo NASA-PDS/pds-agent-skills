@@ -12,7 +12,7 @@ import {
 } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import {
   GITHUB_CASE_NAMES, GITHUB_SEARCH_LISTING, GITLAB_SEARCH_LISTING, SKILL_DIR, OPTIONS,
-  githubRecord, gitlabRecord,
+  githubRecord, githubRecordPatched, gitlabRecord,
 } from './helpers.mjs';
 
 const run = promisify(execFile);
@@ -65,6 +65,31 @@ describe('#74 merge gate', () => {
     const rec = route('baseMergeAfterApproval');
     assert.equal(rec.route, 'review');
     assert.match(rec.reasons.join(' '), /approval predates latest commit/);
+  });
+
+  it('never routes an approved PR to merge when no usable approval time proves the approval current', () => {
+    const approvedBy = (submittedAt) => [{ author: { login: 'bob-reviewer' }, state: 'APPROVED', submittedAt }];
+    const cases = {
+      'no reviews at all': [],
+      'an approval without a time': approvedBy(undefined),
+      'a null approval time': approvedBy(null),
+      'an unreadable approval time': approvedBy('not a date'),
+    };
+    for (const [label, latestReviews] of Object.entries(cases)) {
+      const rec = classify(githubRecordPatched('approvedClean', { latestReviews }), OPTIONS);
+      assert.equal(rec.approvalFreshnessKnown, false, label);
+      assert.notEqual(rec.route, 'merge', label);
+      assert.equal(rec.route, 'escalate-human', label);
+      assert.match(rec.reasons.join(' '), /unverifiable/, label);
+    }
+    // A readable approval time still lets the PR merge.
+    assert.equal(route('approvedClean').approvalFreshnessKnown, true);
+  });
+
+  it('does not need an approval time for a PR that is not approved', () => {
+    const rec = classify(githubRecordPatched('approvedClean', { reviewDecision: 'REVIEW_REQUIRED', latestReviews: [] }), OPTIONS);
+    assert.equal(rec.approvalFreshnessKnown, true);
+    assert.equal(rec.route, 'review');
   });
 
   it('treats a commit status as green only when its state is SUCCESS', () => {

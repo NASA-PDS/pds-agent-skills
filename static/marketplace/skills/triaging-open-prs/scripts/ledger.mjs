@@ -333,20 +333,66 @@ function assertResolveThreadCall(argv) {
   }
 }
 
-/** `gh api` may only POST to a pull request review or review comment, or resolve a review thread. */
+// The only `gh api` options a swarm write uses. Anything else is rejected: `--hostname` would send the write to
+// another host than the one the ledger records, `-H` can override the HTTP method, and `--paginate` or a template
+// have no place in a single POST.
+const GH_API_VALUE_FLAGS = new Set(['-X', '--method', '-f', '--raw-field', '-F', '--field', '--input', '-q', '--jq']);
+const GH_API_PLAIN_FLAGS = new Set(['--silent']);
+const GH_API_METHOD_FLAGS = new Set(['-X', '--method']);
+
+/**
+ * Read a `gh api` command the way gh does: the one positional argument is the endpoint, and every option is
+ * either one of the allowed flags (with its value) or rejected.
+ * @param {string[]} argv the whole command, starting with `gh api`
+ * @returns {{positional: string[], methods: string[]}} the endpoint arguments and every method given
+ */
+export function parseGhApi(argv) {
+  const rest = argv.slice(2);
+  const positional = [];
+  const methods = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (!arg.startsWith('-')) {
+      positional.push(arg);
+      continue;
+    }
+    // `--method=POST` and the attached short form `-XPOST` carry their value in the same token.
+    let name = arg;
+    let value;
+    if (arg.startsWith('--') && arg.includes('=')) {
+      name = arg.slice(0, arg.indexOf('='));
+      value = arg.slice(arg.indexOf('=') + 1);
+    } else if (!arg.startsWith('--') && arg.length > 2 && GH_API_VALUE_FLAGS.has(arg.slice(0, 2))) {
+      name = arg.slice(0, 2);
+      value = arg.slice(2);
+    }
+    if (GH_API_VALUE_FLAGS.has(name)) {
+      if (value === undefined) {
+        i += 1;
+        value = rest[i];
+      }
+      if (value === undefined) throw new WriteShapeError(`gh api ${name} needs a value`);
+      if (GH_API_METHOD_FLAGS.has(name)) methods.push(value);
+    } else if (!GH_API_PLAIN_FLAGS.has(name)) {
+      throw new WriteShapeError(`gh api option ${name} is not allowed; a swarm write may use only ${[...GH_API_VALUE_FLAGS, ...GH_API_PLAIN_FLAGS].join(', ')}`);
+    }
+  }
+  return { positional, methods };
+}
+
+/**
+ * `gh api` may only POST to a pull request review or review comment, or resolve a review thread. The endpoint is the
+ * command's own positional argument, so a review-shaped path inside a form field or another option does not count.
+ */
 function assertReviewApiCall(argv) {
   if (argv[2] === 'graphql') {
     assertResolveThreadCall(argv);
     return;
   }
-  if (!argv.some((a) => REVIEW_API_PATH_RE.test(a))) {
-    throw new WriteShapeError('gh api may only post to a pull request review or review comment');
+  const { positional, methods } = parseGhApi(argv);
+  if (positional.length !== 1 || !REVIEW_API_PATH_RE.test(positional[0])) {
+    throw new WriteShapeError('gh api may only post to a pull request review or review comment, and names exactly one endpoint');
   }
-  const methods = argv.flatMap((a, i) => {
-    if (a === '-X' || a === '--method') return [argv[i + 1]];
-    if (a.startsWith('--method=')) return [a.slice('--method='.length)];
-    return a.startsWith('-X') ? [a.slice(2)] : [];
-  });
   // `gh api` reads (GET) unless told otherwise, so the POST must be explicit: a call with no method is a read.
   if (methods.length === 0 || methods.some((m) => String(m).toUpperCase() !== 'POST')) {
     throw new WriteShapeError('gh api may only POST to a pull request review, with an explicit --method POST');
@@ -439,7 +485,13 @@ export function assertPushTarget(invocation, record) {
   if (remote !== 'origin' || refspec === undefined || extra.length > 0) {
     throw new WriteShapeError('A push is `git push origin <PR branch>` or `git push origin HEAD:<PR branch>`');
   }
-  const destination = refspec.includes(':') ? refspec.slice(refspec.indexOf(':') + 1) : refspec;
+  // `<source>:<destination>` pushes whatever the source names, so the source must be the worktree's checked-out HEAD.
+  // Any other source (a local branch, a tag, a commit) would push history that was never part of the PR.
+  const colon = refspec.indexOf(':');
+  if (colon >= 0 && refspec.slice(0, colon) !== 'HEAD') {
+    throw new WriteShapeError(`A push refspec starts from HEAD, not ${refspec.slice(0, colon) || 'an empty source'}`);
+  }
+  const destination = colon >= 0 ? refspec.slice(colon + 1) : refspec;
   if (destination !== branch && destination !== `refs/heads/${branch}`) {
     throw new WriteShapeError(`The push targets ${destination}, not the PR branch ${branch}`);
   }
@@ -473,9 +525,11 @@ function normalizeRepo(repo, hosts) {
 
 /** The PR a gh or glab command acts on, or null when the command does not name one. */
 function commandTarget(argv) {
-  const apiPath = argv.find((a) => REVIEW_API_PATH_RE.test(a));
-  if (apiPath) {
-    const [, repo, number] = apiPath.match(/^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)/);
+  // For `gh api` the target is the endpoint itself, never another argument that happens to look like one.
+  if (startsWith(argv, ['gh', 'api'])) {
+    const endpoint = parseGhApi(argv).positional[0];
+    if (endpoint === undefined || !REVIEW_API_PATH_RE.test(endpoint)) return null;
+    const [, repo, number] = endpoint.match(/^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)/);
     return { repo, number: Number(number) };
   }
   const flag = argv.findIndex((a) => a === '--repo' || a === '-R');

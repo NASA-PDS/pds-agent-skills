@@ -27,6 +27,11 @@ export function githubRecord(
   return normalizeGithub(repo, { ...github.base, ...github.cases[name] }, verifiedBaseMerges, unresolvedThreads, extras);
 }
 
+/** Normalized GitHub record for a named fixture case, with fields of the raw `gh pr view` payload replaced. */
+export function githubRecordPatched(name, patch, repo = 'example-org/example-app', extras = {}) {
+  return normalizeGithub(repo, { ...github.base, ...github.cases[name], ...patch }, new Set(), 0, extras);
+}
+
 /** Normalized GitLab record for the recorded merge request, with optional patches. */
 export function gitlabRecord({ mr = {}, detail = {}, approvals = {} } = {}) {
   const f = gitlab.approvedAndMergeable;

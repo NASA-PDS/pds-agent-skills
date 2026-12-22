@@ -48,7 +48,7 @@ import {
   assertPushRemote, createWriteGate, guardMerge, isResolveThreadInvocation, postComment, pushDirectory, resolveThreadId,
   stateDir, validateVerdict,
 } from './ledger.mjs';
-import { LockTimeoutError } from './file-lock.mjs';
+import { LockLostError, LockTimeoutError } from './file-lock.mjs';
 import { OpenQuestions, QuestionError, writeSummary } from './open-questions.mjs';
 import { CliCommandError, classify, loadGithub } from './triage-prs.mjs';
 
@@ -407,7 +407,7 @@ async function main() {
       process.exit(EXIT.COMMAND_FAILED);
     }
     if (err instanceof CliUsageError || err instanceof LedgerError || err instanceof UnknownWriteClassError
-      || err instanceof QuestionError || err instanceof LockTimeoutError) {
+      || err instanceof QuestionError || err instanceof LockTimeoutError || err instanceof LockLostError) {
       console.error(err.message);
       process.exit(EXIT.USAGE);
     }
