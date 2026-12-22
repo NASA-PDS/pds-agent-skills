@@ -262,12 +262,12 @@ describe('#75 review conversations, approvals, and holds are written into the st
     assert.match(standards, /A `block` verdict always wins over a reviewer's `minor-fixes`/);
   });
 
-  it('lets the verifier read SonarCloud\'s public API, read-only', () => {
+  it('lets the verifier read SonarCloud\'s public API with curl, read-only, and no agent uses WebFetch', () => {
     const verifier = agentText('pr-verifier');
-    assert.match(frontmatter(verifier).tools, /\bWebFetch\b/);
+    assert.match(frontmatter(verifier).tools, /\bBash\b/);
     assert.match(verifier, /GET requests only, send no credentials/);
-    for (const other of agentNames.filter((n) => n !== 'pr-verifier')) {
-      assert.doesNotMatch(frontmatter(agentText(other)).tools ?? '', /WebFetch/, `${other} does not need the web`);
+    for (const name of agentNames) {
+      assert.doesNotMatch(frontmatter(agentText(name)).tools ?? '', /WebFetch/, `${name} does not use WebFetch: SonarCloud answers it with HTTP 403`);
     }
   });
 

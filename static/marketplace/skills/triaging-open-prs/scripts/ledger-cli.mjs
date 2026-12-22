@@ -4,6 +4,8 @@
 //
 // Usage:
 //   node ledger-cli.mjs show           --provider github --repo owner/name --number 12
+//   node ledger-cli.mjs get-record     --record-file <triage output file> --provider github --repo owner/name --number 12
+//                                      (prints that PR's triage record as JSON)
 //   node ledger-cli.mjs should-post    ... --kind stale-nudge --sha <commit>
 //   node ledger-cli.mjs should-nudge   ... --last-activity <ISO time>
 //   node ledger-cli.mjs should-remind  ... --last-activity <ISO time> [--reping-days <n>]
@@ -64,7 +66,7 @@ export const EXIT = {
 };
 
 const COMMANDS = [
-  'show', 'should-post', 'should-nudge', 'should-remind', 'record-comment', 'record-run', 'record-review', 'round-trip',
+  'show', 'get-record', 'should-post', 'should-nudge', 'should-remind', 'record-comment', 'record-run', 'record-review', 'round-trip',
   'guard-merge', 'perform', 'question-add', 'question-answer', 'question-list', 'summary-write',
 ];
 const ALLOWED_EXECUTABLES = new Set(['gh', 'glab', 'git']);
@@ -398,6 +400,12 @@ export async function run(argv, {
     (await scopeLoader(env)).assertWritable(record.repo);
     guardMerge({ command: tail[0], args: tail.slice(1) }, record);
     return { code: EXIT.OK, out: 'merge allowed' };
+  }
+
+  if (command === 'get-record') {
+    need(options, 'record-file');
+    const record = selectRecord(await readJsonFile(options['record-file'], 'a triage record'), options);
+    return { code: EXIT.OK, out: JSON.stringify(record, null, 2) };
   }
 
   if (command === 'perform') {

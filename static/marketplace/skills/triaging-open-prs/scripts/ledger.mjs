@@ -238,6 +238,8 @@ export function validateVerdict(record) {
   if (record.passed !== undefined && (!Array.isArray(record.passed) || record.passed.some((p) => typeof p !== 'string' || p === ''))) {
     throw new LedgerError('passed must be a list of standard IDs');
   }
+  // Free text for a caveat that is not a finding. It is checked and otherwise ignored: no gate reads it.
+  if (record.notes !== undefined && typeof record.notes !== 'string') throw new LedgerError('notes must be a string');
   const severities = new Set(findings.map((f) => f.severity));
   if (record.verdict === 'pass' && (severities.has('BLOCK') || severities.has('FIX'))) {
     throw new LedgerError('A pass verdict cannot carry a BLOCK or FIX finding');

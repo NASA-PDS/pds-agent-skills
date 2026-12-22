@@ -41,7 +41,7 @@ Evidence may live in the PR description or in PR comments. Passing CI alone is n
 | ID | Check | Severity |
 |---|---|---|
 | E1 | Code changes include one of: new or updated automated tests covering the change; a documented manual procedure with its results; screenshots or logs of a successful run. | BLOCK |
-| E2 | Automated tests cover new logic and its edge cases, not only the happy path. | BLOCK for code changes |
+| E2 | Automated tests cover new logic and its edge cases, not only the happy path. This is a judgment about the change: there is no minimum coverage number, and the developer handbook will decide whether to set one. | BLOCK for code changes |
 | E3 | Test data is accurate and representative of real PDS4 scenarios for the logic being tested. | WARN |
 | E4 | If the PR states it was not tested, the rationale is given and is credible for the change type. | BLOCK for code changes, WARN otherwise |
 | E5 | Documentation-only, configuration-only, and comment-only changes do not require tests; missing evidence is reported as a warning. | WARN |
@@ -78,7 +78,7 @@ From the Git and GitHub Guide.
 | S1 | The Secrets Detection check passed and the diff exposes no keys, tokens, credentials, or PII. | BLOCK |
 | S2 | A changed `.secrets.baseline` only adds reviewed false positives. | BLOCK if it hides a real secret |
 | S3 | A public repository contains no real infrastructure values: account IDs, VPC, subnet, or AMI IDs, SSM parameter paths, ARNs, hostnames, IP ranges, CI identifiers, profile names, usernames, or email addresses. Generic placeholders are used instead. | BLOCK |
-| S4 | SonarCloud reports no new High or Critical findings. Read the severities and the coverage of the new code from SonarCloud's public API for the PR; a count in a bot comment is not enough. | BLOCK |
+| S4 | SonarCloud reports no new High or Critical findings. Read the severities and the coverage of the new code from SonarCloud's public API for the PR (with `curl`, see the verifier); a count in a bot comment is not enough. When the API cannot be read or the project does not exist, S4 is unconfirmed: a warning with the reason, never a pass. | BLOCK |
 | S5 | Strings passed to AWS resources (descriptions, names, tags) are ASCII only. | FIX |
 
 ## 7. Code quality
@@ -137,7 +137,8 @@ The verifier returns one record per PR:
   ],
   "warnings": [{"id": "T4", "evidence": "what was seen, with a link"}],
   "passed": ["I1", "S1"],
-  "waitingFor": "only with hold: what the PR is waiting for"
+  "waitingFor": "only with hold: what the PR is waiting for",
+  "notes": "optional: a caveat that fits no finding, such as a check that could not be run"
 }
 ```
 
@@ -151,6 +152,8 @@ Rules for the record:
 - `headSha` is the head commit the verifier looked at. A verdict covers only that commit, and the merge gate rejects a verdict whose `headSha` is not the PR's current head.
 - Every finding and warning carries exactly one standard ID. A problem that touches several standards is listed as several findings, never as "I2/I3" or "E1 to E6".
 - `warnings` holds the WARN items and `passed` the IDs that were checked and are fine.
+- `notes` is optional free text, one short string, for a caveat that is not a finding (for example that SonarCloud could not be read, so S4 is unconfirmed). It is checked to be a string and the merge gate and the push check ignore it. A finding goes under `findings`, never into `notes`.
+- A finding that applies to the whole PR and not to one line of code (missing tests, a missing description) names no file and line: its evidence says what is missing.
 - A `block` verdict always wins over a reviewer's `minor-fixes`: the PR gets changes requested, not a formatting push.
 
 WARN findings appear in the review comment in every case.

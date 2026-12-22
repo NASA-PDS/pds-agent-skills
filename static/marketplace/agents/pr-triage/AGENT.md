@@ -21,7 +21,7 @@ Load the `triaging-open-prs` skill first. Its SKILL.md is the contract for route
 ## Procedure
 
 1. Read the ledger directory (`$PR_SWARM_STATE_DIR`, default `$HOME/.pr-swarm`) so you know what was already posted.
-2. Run `scripts/triage-prs.mjs` with `--me`, `--me-gitlab`, `--out`, and any flags the user gave. Read the output file.
+2. Run `scripts/triage-prs.mjs` with `--me`, `--me-gitlab`, `--out`, and any flags the user gave. Read the output file. When you hand a PR to an agent, give it the output file path and the PR locator; it reads that PR's record with `ledger-cli.mjs get-record --record-file "$OUT_FILE" --provider github --repo "$REPO" --number "$PR_NUMBER"`, which prints the one record, so no agent has to search the output file.
 3. Present a one-screen summary: counts per route, PRs that need the user, the stalest PRs.
 4. Dispatch work per route. Independent PRs run in parallel.
    - `merge`: re-run the triage for that repository and confirm the record is still `merge`, confirm the verifier verdict is `pass` for the current head, ask `pr-team-manager` for sign-off, then merge with `ledger-cli.mjs perform --class merge --record-file "$OUT_FILE" --provider github --repo "$REPO" --number "$PR_NUMBER" --verdict-file "$VERDICT_FILE" -- gh pr merge "$PR_NUMBER" --repo "$REPO" --squash`. `$OUT_FILE` is the triage output file as written; the locator makes the command pick this PR's record out of it. `$VERDICT_FILE` is the verifier's verdict record, which names the head commit it covers. The merge guard and the `merge` write class are enforced there; exit code 12 means the class is not enabled and nothing ran. Never `--admin`.
