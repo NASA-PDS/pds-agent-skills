@@ -148,7 +148,17 @@ async function readJsonFile(file, what) {
  * `records` list), from which the record of the PR named by --provider, --repo, and --number is picked.
  */
 function selectRecord(parsed, options) {
-  if (!Array.isArray(parsed.records)) return parsed;
+  if (!Array.isArray(parsed.records)) {
+    // A single record is for one PR, so a locator that names another PR is an error: the ledger would be for one PR
+    // and the write (a push to the record's branch, say) for another.
+    const given = { provider: options.provider, repo: options.repo, number: options.number };
+    const mismatch = Object.entries(given).find(([key, value]) => value !== undefined
+      && String(parsed[key]).toLowerCase() !== String(value).toLowerCase());
+    if (mismatch) {
+      throw new CliUsageError(`The record is for ${parsed.repo}#${parsed.number}, not the ${mismatch[0]} ${mismatch[1]} named by the locator`);
+    }
+    return parsed;
+  }
   const locator = prLocator(options);
   const found = parsed.records.find((r) => r.provider === locator.provider && r.repo === locator.repo && r.number === locator.number);
   if (!found) throw new CliUsageError(`The triage file has no record for ${locator.repo}#${locator.number}`);

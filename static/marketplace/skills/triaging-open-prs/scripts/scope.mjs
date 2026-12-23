@@ -32,10 +32,22 @@ export function repoName(repo) {
  * The owner (GitHub organization or GitLab group) of an `owner/name` path, lower case. A scheme and a host prefix are
  * dropped first. A bare name has no owner.
  */
-export function ownerOf(repo) {
+export function ownerOf(repo, hosts = DEFAULT_HOSTS) {
   const parts = String(repo).trim().toLowerCase().replace(/^https?:\/\//, '').split('/').filter(Boolean);
-  if (parts.length > 1 && parts[0].includes('.')) parts.shift();
+  // A first segment that looks like a host is dropped only when it is a host the swarm serves; any other host has no owner.
+  if (parts.length > 1 && parts[0].includes('.')) {
+    if (!hosts.has(parts[0])) return '';
+    parts.shift();
+  }
   return parts.length > 1 ? parts[0] : '';
+}
+
+const DEFAULT_HOSTS = new Set(['github.com']);
+
+/** The hosts a repository path may carry as a prefix: github.com and the configured GitLab host. */
+export function hostsFrom(env = process.env) {
+  const gitlab = env.PR_SWARM_GITLAB_HOST?.trim().toLowerCase();
+  return new Set(gitlab ? ['github.com', gitlab] : ['github.com']);
 }
 
 /** The owners whose repositories the swarm serves: `PR_SWARM_OWNERS` (comma separated), else `nasa-pds`. */
@@ -51,10 +63,10 @@ export function ownersFrom(env = process.env) {
  * @param {Set<string>} [owners] the owners that count; a repository of any other owner is not a PDS EN product, whatever its name
  * @returns {{status: string, reason: string}}
  */
-export function scopeOf(repo, config, owners) {
+export function scopeOf(repo, config, owners, hosts) {
   const name = repoName(repo);
-  if (owners && !owners.has(ownerOf(repo))) {
-    return { status: SCOPE.UNKNOWN, reason: `unknown product: the owner ${ownerOf(repo) || '(none)'} is not one of the PDS EN owners (${[...owners].join(', ')})` };
+  if (owners && !owners.has(ownerOf(repo, hosts))) {
+    return { status: SCOPE.UNKNOWN, reason: `unknown product: the owner ${ownerOf(repo, hosts) || '(none)'} is not one of the PDS EN owners (${[...owners].join(', ')})` };
   }
   if (config.forked.has(name)) {
     return { status: SCOPE.FORKED, reason: 'not a PDS EN product (a forked repository)' };
@@ -140,16 +152,16 @@ export async function loadScopeConfig(env = process.env, { file, now = Date.now,
  */
 export async function loadScope(env = process.env, options = {}) {
   const config = await loadScopeConfig(env, options);
-  return scopeFrom(config, { owners: options.owners ?? ownersFrom(env) });
+  return scopeFrom(config, { owners: options.owners ?? ownersFrom(env), hosts: hostsFrom(env) });
 }
 
 /** Wrap a parsed products file. Kept apart from loading so a test can build a scope from a string. */
-export function scopeFrom(config, { owners } = {}) {
+export function scopeFrom(config, { owners, hosts } = {}) {
   return {
-    statusOf: (repo) => scopeOf(repo, config, owners),
+    statusOf: (repo) => scopeOf(repo, config, owners, hosts),
     /** Throw unless the repository is a PDS EN product repository. */
     assertWritable(repo) {
-      const { status, reason } = scopeOf(repo, config, owners);
+      const { status, reason } = scopeOf(repo, config, owners, hosts);
       if (status !== SCOPE.IN) throw new ScopeError(`${repo}: ${reason}; the swarm never writes there`);
     },
   };

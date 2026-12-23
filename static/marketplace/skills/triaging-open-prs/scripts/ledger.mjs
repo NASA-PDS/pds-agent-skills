@@ -713,11 +713,13 @@ export async function postComment({
 }) {
   // The check, the post, and the record happen under one lock, and the ledger is re-read inside it, so two
   // runs on the same PR cannot both see "not posted yet" and both post.
-  return ledger.withLock(async () => {
+  return ledger.withLock(async (lock) => {
     await ledger.reload();
     if (!ledger.canPost(kind, sha, activityAt, { now, repingDays })) {
       return { executed: false, skipped: kind === 'review-reminder' ? 'not-due' : 'already-posted' };
     }
+    // The write is not repeatable, so the lock is checked once more right before it, not only after.
+    await lock?.assertHeld();
     const outcome = await gate.perform(writeClass, invocation, record);
     if (outcome.executed) {
       const postedAt = new Date(completedAt ? completedAt() : now).toISOString();

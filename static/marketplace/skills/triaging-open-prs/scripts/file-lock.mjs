@@ -152,7 +152,8 @@ function startHeartbeat(lock, intervalMs) {
  * runs, the lock is renewed every `heartbeatMs`, so a long operation is never taken for a crashed run's lock. When
  * the lock was taken over anyway, or a renewal failed, the run throws after fn returns so the caller knows.
  * @param {string} lockFile
- * @param {() => Promise<*>} fn
+ * @param {(lock: {assertHeld: () => Promise<void>}) => Promise<*>} fn gets `assertHeld`, which throws LockLostError
+ *   when the lock is no longer this run's
  * @param {number} [waitMs] how long to wait for the lock
  * @param {{staleMs?: number, heartbeatMs?: number}} [options] the stale limit and the renewal interval
  */
@@ -160,8 +161,15 @@ export async function withFileLock(lockFile, fn, waitMs = LOCK_WAIT_MS, { staleM
   const lock = await acquireFileLock(lockFile, Date.now() + waitMs, staleMs);
   const heartbeat = startHeartbeat(lock, heartbeatMs);
   let result;
+  // Handed to fn, so it can check right before a write it must not repeat that this run still holds the lock.
+  const assertHeld = async () => {
+    if (heartbeat.state.failure) throw heartbeat.state.failure;
+    if (heartbeat.state.lost || (await readFile(lockFile, 'utf8').catch(() => null)) !== lock.token) {
+      throw new LockLostError(`The lock was taken over while this run held it: ${lockFile}`);
+    }
+  };
   try {
-    result = await fn();
+    result = await fn({ assertHeld });
   } finally {
     heartbeat.stop();
     await releaseFileLock(lock);
