@@ -297,3 +297,36 @@ describe('a bare push names the local branch, not the checkout', () => {
       { headRef: 'feature/retry-backoff', mine: true, repo: REPO, headRepo: REPO }));
   });
 });
+
+describe('a comment is new, and a review payload never approves', () => {
+  useDir();
+
+  it('rejects editing or deleting the last comment', () => {
+    for (const flag of ['--edit-last', '--delete-last', '--edit-last=true']) {
+      for (const argv of [['gh', 'pr', 'comment', '12', '--repo', REPO, flag], ['gh', 'issue', 'comment', '12', '--repo', REPO, flag]]) {
+        assert.throws(() => assertCommandMatchesClass('comment', { command: argv[0], args: argv.slice(1) }), /not allowed/, argv.join(' '));
+      }
+    }
+    assert.doesNotThrow(() => assertCommandMatchesClass('comment', { command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/b.md'] }));
+  });
+
+  const reviewCall = (...extra) => ['--class', 'review', '--kind', 'review', '--sha', SHA, ...PR, '--', 'gh', 'api', '--method', 'POST', `repos/${REPO}/pulls/12/reviews`, ...extra];
+
+  it('rejects an APPROVE event as a field or in the payload file, under the review class', async () => {
+    await assert.rejects(perform(reviewCall('-f', 'event=APPROVE'), { writes: 'review' }), WriteShapeError);
+    for (const event of ['APPROVE', 'approve']) {
+      const file = path.join(dir, `payload-${event}.json`);
+      await writeFile(file, JSON.stringify({ event, body: 'x' }));
+      await assert.rejects(perform(reviewCall('--input', file), { writes: 'review' }), WriteShapeError, event);
+    }
+  });
+
+  it('still posts a request-changes payload, and leaves the approval class its own approval', async () => {
+    const calls = [];
+    const runner = async (inv) => { calls.push(inv); return 'ok'; };
+    const file = path.join(dir, 'payload.json');
+    await writeFile(file, JSON.stringify({ event: 'REQUEST_CHANGES', body: 'x', comments: [] }));
+    assert.equal((await perform(reviewCall('--input', file), { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal(calls.length, 1);
+  });
+});

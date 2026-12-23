@@ -240,7 +240,9 @@ describe('#78 ledger command line: every write goes through the gate', () => {
 
   it('a review is one write per head commit: recorded in the ledger, and a rerun does not resubmit it', async () => {
     const runner = recordingRunner('https://example.com/review/1');
-    const reviewApi = ['--', 'gh', 'api', '--method', 'POST', 'repos/example-org/example-app/pulls/12/reviews', '--input', '/tmp/review.json'];
+    const payload = path.join(dir, 'review.json');
+    await writeFile(payload, JSON.stringify({ event: 'REQUEST_CHANGES', body: 'x' }));
+    const reviewApi = ['--', 'gh', 'api', '--method', 'POST', 'repos/example-org/example-app/pulls/12/reviews', '--input', payload];
     const args = ['--class', 'review', ...PR, '--kind', 'review', '--sha', SHA, ...reviewApi];
     assert.equal((await perform(args, { writes: 'review', runner })).code, EXIT.OK);
     assert.equal((await perform(args, { writes: 'review', runner })).code, EXIT.NO);

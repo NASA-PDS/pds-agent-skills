@@ -54,7 +54,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   Ledger, LedgerError, MergeGuardError, MergeNeedsOptInError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  assertCopilotRequestAllowed, assertMergeAllowedForAuthor, assertPushRemote, commandTarget, createWriteGate, guardMerge, isResolveThreadInvocation,
+  assertCopilotRequestAllowed, assertMergeAllowedForAuthor, assertReviewPayloadDoesNotApprove, ghApiInputFile, assertPushRemote, commandTarget, createWriteGate, guardMerge, isResolveThreadInvocation,
   isCopilotRequestInvocation, mergeOthersEnabled, postComment, pushDirectory, resolveThreadId, stateDir, validateVerdict,
 } from './ledger.mjs';
 import { ScopeError, loadScope } from './scope.mjs';
@@ -305,6 +305,9 @@ async function performWrite(options, tail, {
   }
   const writeClass = options.class;
   const invocation = { command: tail[0], args: tail.slice(1) };
+  // A review posted through the API with a payload file may not carry the APPROVE event: approving is the approval class.
+  const payloadFile = writeClass === 'review' && invocation.command === 'gh' && invocation.args[0] === 'api' ? ghApiInputFile(invocation) : null;
+  if (payloadFile) assertReviewPayloadDoesNotApprove(await readJsonFile(payloadFile, 'the review payload'));
   const gitlabHost = env.PR_SWARM_GITLAB_HOST; // the only host prefix a target repository may carry, besides github.com
   const enabled = enabledWrites(env);
   // Checked in a dry run too, so a write to a repository the swarm does not serve is refused with its reason up front.

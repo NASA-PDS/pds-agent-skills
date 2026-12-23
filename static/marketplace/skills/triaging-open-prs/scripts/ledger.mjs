@@ -369,7 +369,11 @@ export function assertCommandMatchesClass(writeClass, invocation) {
   if (writeClass === 'push' && argv.slice(2).some((a) => FORCEFUL_PUSH_ARG_RE.test(a))) {
     throw new WriteShapeError('A push never forces, deletes, prunes, mirrors, or rewrites history');
   }
-  if (startsWith(argv, ['gh', 'api'])) assertReviewApiCall(argv);
+  // A comment is a new comment. Editing or deleting the last one is not, and the ledger would record it as a post.
+  if (writeClass === 'comment' && argv.some((a) => /^--(edit-last|delete-last)(=|$)/.test(a))) {
+    throw new WriteShapeError('A comment is posted as a new comment: --edit-last and --delete-last are not allowed');
+  }
+  if (startsWith(argv, ['gh', 'api'])) assertReviewApiCall(argv, writeClass);
   if (startsWith(argv, ['gh', 'pr', 'review'])) assertReviewAction(writeClass, argv);
 }
 
@@ -461,7 +465,7 @@ export function parseGhApi(argv) {
  * `gh api` may only POST to a pull request review or review comment, or resolve a review thread. The endpoint is the
  * command's own positional argument, so a review-shaped path inside a form field or another option does not count.
  */
-function assertReviewApiCall(argv) {
+function assertReviewApiCall(argv, writeClass) {
   if (argv[2] === 'graphql') {
     assertResolveThreadCall(argv);
     return;
@@ -473,6 +477,11 @@ function assertReviewApiCall(argv) {
   }
   if (positional.length !== 1 || !REVIEW_API_PATH_RE.test(positional[0])) {
     throw new WriteShapeError('gh api may only post to a pull request review or review comment, and names exactly one endpoint');
+  }
+  // An approval is its own class, so a review posted through the API may not carry the APPROVE event as a field either.
+  // (The payload file of `--input` is read and checked by `ghApiInputFile`'s caller.)
+  if (writeClass !== 'approval' && argv.some((a) => /^event=APPROVE$/i.test(a))) {
+    throw new WriteShapeError('An approval is posted under the approval class, not through a review API call');
   }
   // `gh api` reads (GET) unless told otherwise, so the POST must be explicit: a call with no method is a read.
   if (methods.length === 0 || methods.some((m) => String(m).toUpperCase() !== 'POST')) {
@@ -516,6 +525,21 @@ export function assertCopilotRequestAllowed(record) {
   }
   if (record.copilotReviewedHead === true || record.copilotRequested === true) {
     throw new WriteShapeError('Copilot has already reviewed the current head or is already requested');
+  }
+}
+
+/** The payload file a `gh api` command reads with `--input`, or null when it has none. */
+export function ghApiInputFile(invocation) {
+  const args = invocation.args ?? [];
+  const i = args.findIndex((a) => a === '--input' || a.startsWith('--input='));
+  if (i < 0) return null;
+  return args[i].includes('=') ? args[i].slice('--input='.length) : (args[i + 1] ?? null);
+}
+
+/** Throw when a review payload carries the APPROVE event: only the approval class approves. */
+export function assertReviewPayloadDoesNotApprove(payload) {
+  if (payload && typeof payload === 'object' && String(payload.event ?? '').toUpperCase() === 'APPROVE') {
+    throw new WriteShapeError('An approval is posted under the approval class: the review payload may not carry event APPROVE');
   }
 }
 
