@@ -17,8 +17,8 @@ const path = require("path");
 
 // Paths
 const configPath = path.join(__dirname, "../../docusaurus.config.js");
-const registryPath = path.join(__dirname, "../../static/data/registry.json");
-const marketplacePath = path.join(
+const defaultRegistryPath = path.join(__dirname, "../../static/data/registry.json");
+const defaultMarketplacePath = path.join(
   __dirname,
   "../../.claude-plugin/marketplace.json",
 );
@@ -31,6 +31,7 @@ const REGISTRY_ONLY_FIELDS = [
   "example",
   "lastUpdated",
   "dependencies",
+  "bundled_in",
   "skill_file_url",
   "zip_file_path",
 ];
@@ -105,12 +106,14 @@ function hydrateRegistry(registry, baseUrl) {
     ["skills", "skill"],
     ["agents", "agent"],
     ["mcp", "mcp"],
+    ["bundles", "bundle"],
   ];
 
   for (const [key, type] of groups) {
     if (!Array.isArray(registry[key])) continue;
     for (const entry of registry[key]) {
       entry.type = type;
+      if (type === "bundle") continue; // a bundle has no file or zip of its own
       if (type === "mcp" && isExternal(entry)) {
         // External MCP: skill_file_url is hand-authored; no local zip.
         delete entry.zip_file_path;
@@ -120,6 +123,15 @@ function hydrateRegistry(registry, baseUrl) {
       }
     }
   }
+}
+
+/**
+ * Marketplace path of an agent definition. Claude Code requires a `.md` file path.
+ * @param {string} name - Agent name
+ * @returns {string}
+ */
+function agentPath(name) {
+  return `./agents/${name}/AGENT.md`;
 }
 
 /**
@@ -141,7 +153,13 @@ function toPlugin(entry, marketplaceSource) {
   } else if (entry.type === "agent") {
     plugin.source = marketplaceSource;
     plugin.strict = false;
-    plugin.agents = `./agents/${entry.name}`;
+    plugin.agents = [agentPath(entry.name)];
+  } else if (entry.type === "bundle") {
+    // One installable plugin that groups several skills and agents.
+    plugin.source = marketplaceSource;
+    plugin.strict = false;
+    plugin.skills = (entry.skills || []).map((n) => `./skills/${n}`);
+    plugin.agents = (entry.agents || []).map(agentPath);
   } else if (entry.type === "mcp") {
     if (isExternal(entry)) {
       // External MCP server — carry through its source/package descriptors.
@@ -178,7 +196,7 @@ function validateRegistry(registry) {
   let hardErrors = 0;
   let warnings = 0;
 
-  for (const key of ["skills", "agents", "mcp"]) {
+  for (const key of ["skills", "agents", "mcp", "bundles"]) {
     if (!Array.isArray(registry[key])) continue;
     for (const entry of registry[key]) {
       if (!entry.name || !entry.description) {
@@ -208,8 +226,13 @@ function validateRegistry(registry) {
 
 /**
  * Main generator.
+ * @param {{registryPath?: string, marketplacePath?: string}} [paths] Override the
+ *   input and output files (tests use temporary copies); defaults are the repo files.
  */
-function generateMarketplace() {
+function generateMarketplace({
+  registryPath = defaultRegistryPath,
+  marketplacePath = defaultMarketplacePath,
+} = {}) {
   console.log("🚀 Generating marketplace.json from registry.json...\n");
 
   // 1. Load registry (required).
@@ -246,10 +269,13 @@ function generateMarketplace() {
   const isValid = validateRegistry(registry);
 
   // 5. Build the marketplace manifest.
+  // Entries with `bundled_in` stay on the website but install through their
+  // bundle, so they are not listed as separate plugins.
   const plugins = [];
-  for (const key of ["skills", "agents", "mcp"]) {
+  for (const key of ["skills", "agents", "mcp", "bundles"]) {
     if (!Array.isArray(registry[key])) continue;
     for (const entry of registry[key]) {
+      if (entry.bundled_in) continue;
       plugins.push(toPlugin(entry, marketplaceSource));
     }
   }

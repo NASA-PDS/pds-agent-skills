@@ -250,6 +250,30 @@
         "schedule",
         "pds"
       ]
+    },
+    {
+      "name": "pr-swarm",
+      "description": "Installs the whole PDS pull request swarm in one step: the triage skill with its merge gate and standards checklist, the terraform-conventions skill, and the orchestrator, review, verifier, update, and manager agents. Run the orchestrator with claude --agent pr-triage.",
+      "source": "./static/marketplace",
+      "strict": false,
+      "skills": [
+        "./skills/triaging-open-prs",
+        "./skills/terraform-conventions"
+      ],
+      "agents": [
+        "./agents/pr-triage/AGENT.md",
+        "./agents/pr-review/AGENT.md",
+        "./agents/pr-verifier/AGENT.md",
+        "./agents/pr-update/AGENT.md",
+        "./agents/pr-team-manager/AGENT.md"
+      ],
+      "keywords": [
+        "github",
+        "gitlab",
+        "pull-requests",
+        "orchestration",
+        "pds"
+      ]
     }
   ]
 }

@@ -61,6 +61,19 @@ Skills help automate repetitive or complex workflows, making development more ef
 | **[drafting-theme-status-comments](static/marketplace/skills/drafting-theme-status-comments/SKILL.md)** | Draft close-out, on-schedule, and delayed (Why/Impact) status comments for each theme as local files | Monthly status comments |
 | **[walking-through-theme-reviews](static/marketplace/skills/walking-through-theme-reviews/SKILL.md)** | Walk through each theme that needs a decision one by one with links and evidence, and record the decisions to decisions.json | Reviewing overdue and at-risk themes, deciding status |
 | **[posting-theme-status-comments](static/marketplace/skills/posting-theme-status-comments/SKILL.md)** | Apply approved decisions: post the status comment, set Start/Target date fields, close completed themes (dry run by default) | Posting monthly status, updating Target dates |
+| **[triaging-open-prs](static/marketplace/skills/triaging-open-prs/SKILL.md)** | Triage every open, non-bot PR and MR on GitHub and the PDS GitLab into merge, review, update, ping, branch update, draft nudge, or human escalation (read-only dry run by default); holds the merge gate, the standards checklist, and the swarm rules | Finding mergeable PRs, reviewing the open queue, finding stale PRs and drafts |
+
+### 🤖 PR Swarm Agents
+
+Agents that work the open PR queue together with the `triaging-open-prs` skill. Start with `claude --agent pr-triage`; it dispatches the others. Dry run is the default.
+
+| Agent | Role |
+|-------|------|
+| **[pr-triage](static/marketplace/agents/pr-triage/AGENT.md)** | Orchestrator: runs the triage, merges PRs that pass the merge gate, posts draft nudges and author pings, dispatches the other agents |
+| **[pr-review](static/marketplace/agents/pr-review/AGENT.md)** | Reviews the changes with the code-review skill; requests changes with inline comments, approves and merges, or sends minor fixes to `pr-update` |
+| **[pr-verifier](static/marketplace/agents/pr-verifier/AGENT.md)** | Checks the PR does what its issue says, has test evidence, and meets the PR and commit standards (read-only) |
+| **[pr-update](static/marketplace/agents/pr-update/AGENT.md)** | Fixes review feedback, CI failures, conflicts, and minor documentation issues in an isolated git worktree |
+| **[pr-team-manager](static/marketplace/agents/pr-team-manager/AGENT.md)** | Audits the other agents' work for accuracy and best practices, answers their questions, and escalates the rest to the user as numbered questions (read-only) |
 
 ### 🔒 Security Workflow Skills
 
