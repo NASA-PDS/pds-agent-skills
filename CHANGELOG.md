@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **generating-accomplishments** embedded `pds-products.yaml` treats `portal-search` as an active PDS EN repository and lists the GitLab-hosted infrastructure repositories
   - `portal-search` is listed only under the `web-dev` product, not under `forked_repositories`, so exporters and reports include it
   - `cds-infra-deploy`, `img-infra-deploy` and `tenant-infra-deploy-template` are listed by name under `cloud-platform-engineering`
+  - The file matches the canonical `NASA-PDS/.github` `conf/pds-products.yaml`, including its product renames (`cybersecurity`, `cloud-node-support`), the `prototypes` product, and repositories moved between products; the work areas that reports group by are unchanged
 - **terraform-conventions**, **generating-accomplishments** and **creating-pds-pull-requests** refer to the guidelines repository as `NASA-PDS/pds-dev-handbook`
   - The skill and its bundled guidelines name `pds-dev-handbook` as the canonical copy
   - The embedded `pds-products.yaml` lists `pds-dev-handbook` under the `system-engineering` product, as the canonical file in `NASA-PDS/.github` does
