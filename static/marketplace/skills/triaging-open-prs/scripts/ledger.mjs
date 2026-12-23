@@ -724,6 +724,7 @@ export async function postComment({
     if (outcome.executed) {
       const postedAt = new Date(completedAt ? completedAt() : now).toISOString();
       ledger.recordComment({ kind, sha, url: String(outcome.result ?? '').trim(), postedAt });
+      await lock?.assertHeld(); // not over the new owner's snapshot if the lock was reclaimed during the post
       await ledger.save();
     }
     return outcome;

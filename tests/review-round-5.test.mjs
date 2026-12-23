@@ -83,3 +83,22 @@ describe('question changes are not saved by a run that lost the lock', () => {
     assert.deepEqual(keys, ['k1']);
   });
 });
+
+describe('a ledger save is not made by a run that lost the lock', () => {
+  it('postComment does not save its snapshot when the lock was lost during the post', async () => {
+    let held = true;
+    const saves = [];
+    const ledger = {
+      withLock: (fn) => fn({ assertHeld: async () => { if (!held) throw new LockLostError('lost'); } }),
+      reload: async () => {},
+      canPost: () => true,
+      recordComment: () => {},
+      save: async () => { saves.push(1); },
+    };
+    const gate = { perform: async () => { held = false; return { executed: true, result: 'https://example.test/c' }; } };
+    await assert.rejects(postComment({
+      gate, ledger, kind: 'ping-author', sha: 'a'.repeat(40), invocation: { command: 'gh', args: [] }, record: {}, now: 0,
+    }), LockLostError);
+    assert.equal(saves.length, 0);
+  });
+});

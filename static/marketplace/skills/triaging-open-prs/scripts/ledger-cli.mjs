@@ -189,9 +189,10 @@ async function readRecord(options) {
 
 /** Change and save the ledger under the per-PR lock, re-reading it first so no other run's change is lost. */
 async function mutate(ledger, change) {
-  await ledger.withLock(async () => {
+  await ledger.withLock(async (lock) => {
     await ledger.reload();
     change();
+    await lock?.assertHeld(); // a run that lost the lock must not write its snapshot over the new owner's
     await ledger.save();
   });
 }
