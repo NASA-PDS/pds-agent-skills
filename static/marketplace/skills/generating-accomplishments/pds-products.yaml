@@ -193,7 +193,6 @@ products:
       - cosmo-sign
       - notification-service
       - pds-cds-infra
-      - pds-dev-handbook
       - blockinator
       - pdc-tenant-infra
       - cds-infra-deploy
@@ -276,6 +275,7 @@ products:
       - template-repo-nodejs
       - template-repo-python
       - oias-if
+      - pds-dev-handbook
       - outlaw-tracker
 
   integration-and-testing:
