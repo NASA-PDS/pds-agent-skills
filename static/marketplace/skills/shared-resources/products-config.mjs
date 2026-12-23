@@ -60,7 +60,7 @@ export function parseProductsConfig(yamlText) {
     if (/^\S/.test(line)) {
       closeProduct();
       inProducts = /^products:\s*$/.test(line);
-      inForked = /^forked_repositories:\s*$/.test(line);
+      inForked = /^forked_repositories:\s*(#.*)?$/.test(line);
       continue;
     }
     if (inForked) {

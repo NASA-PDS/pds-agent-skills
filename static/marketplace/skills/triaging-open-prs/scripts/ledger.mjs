@@ -688,8 +688,9 @@ export function createWriteGate({ enabled = [], runner, mergeOthers = false }) {
     check,
     async perform(writeClass, invocation, record) {
       check(writeClass, invocation, record);
-      if (!on.has(writeClass)) return { executed: false, dryRun: true, invocation };
+      // The merge guard runs in a dry run too, so a merge that would be refused is never reported as merely proposed.
       if (writeClass === 'merge') guardMerge(invocation, record, { mergeOthers });
+      if (!on.has(writeClass)) return { executed: false, dryRun: true, invocation };
       const result = await runner(invocation);
       return { executed: true, dryRun: false, result };
     },

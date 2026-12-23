@@ -120,7 +120,13 @@ export async function renewFileLock({ lockFile, token }) {
   if (owner !== token) return false;
   const now = new Date();
   await utimes(lockFile, now, now);
-  return true;
+  // A takeover can land between the check and the touch, and the touch then reaches the new owner's lock (which only
+  // postpones its reclaim). Read the token again, so the old run learns it lost the lock instead of assuming it holds it.
+  const after = await readFile(lockFile, 'utf8').catch((err) => {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  });
+  return after === token;
 }
 
 /** Renew the lock on a timer until stopped. Reports whether the lock was lost or a renewal failed. */

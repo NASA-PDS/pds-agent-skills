@@ -121,6 +121,13 @@ function validateArgs(args) {
   }
 }
 
+/** The value after a flag. A missing value, or another flag in its place, is an error, so a typo cannot swallow the next flag. */
+function valueAfter(argv, i, flag) {
+  const value = argv[i + 1];
+  if (value === undefined || value.startsWith('--')) throw new TriageArgumentError(`${flag} needs a value`);
+  return value;
+}
+
 export function parseArgs(argv, env = process.env) {
   const args = {
     owner: 'NASA-PDS', repos: [], me: null, meGitlab: null, out: null, staleDays: 14,
@@ -131,11 +138,14 @@ export function parseArgs(argv, env = process.env) {
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (Object.hasOwn(TEXT_FLAGS, flag)) {
-      args[TEXT_FLAGS[flag]] = argv[++i];
+      args[TEXT_FLAGS[flag]] = valueAfter(argv, i, flag);
+      i++;
     } else if (Object.hasOwn(NUMBER_FLAGS, flag)) {
-      args[NUMBER_FLAGS[flag]] = Number(argv[++i]);
+      args[NUMBER_FLAGS[flag]] = Number(valueAfter(argv, i, flag));
+      i++;
     } else if (flag === '--repo') {
-      args.repos.push(argv[++i]);
+      args.repos.push(valueAfter(argv, i, flag));
+      i++;
     } else if (flag === '--no-gitlab') {
       args.gitlab = false;
     } else if (flag === '--include-ignored') {
