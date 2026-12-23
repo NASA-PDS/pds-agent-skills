@@ -682,6 +682,10 @@ export function commandTarget(argv) {
     const [, repo, number] = endpoint.match(/^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)/);
     return { repo, number: Number(number) };
   }
+  // Two repository options would be read one way here and another by the CLI, so a command carries at most one.
+  if (argv.filter((a) => a === '--repo' || a === '-R' || a.startsWith('--repo=')).length > 1) {
+    throw new WriteShapeError('A command names its repository once: --repo or -R appears more than once');
+  }
   const flag = argv.findIndex((a) => a === '--repo' || a === '-R');
   const inline = argv.find((a) => a.startsWith('--repo='));
   const repo = flag >= 0 ? argv[flag + 1] : inline?.slice('--repo='.length);

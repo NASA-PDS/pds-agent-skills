@@ -7,7 +7,7 @@ import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts
 import { EXIT, run } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
 import {
   COMMENT_KINDS, COPILOT_REVIEWER_FIELD, WriteShapeError, assertCommandMatchesClass, assertCopilotRequestAllowed, assertPushTarget,
-  isCopilotRequestInvocation,
+  commandTarget, isCopilotRequestInvocation,
 } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger.mjs';
 import {
   AGENTS_DIR, NOW, OPTIONS, OWN, PRODUCTS_FIXTURE, SKILL_DIR, githubRecordPatched,
@@ -190,5 +190,22 @@ describe('the Copilot request goes through perform once per head', () => {
     const text = await readFile(path.join(AGENTS_DIR, 'pr-triage', 'AGENT.md'), 'utf8');
     assert.match(text, /perform --class review --kind copilot-request --sha "\$HEAD_SHA"/);
     assert.match(text, /reviewers\[\]=copilot-pull-request-reviewer\[bot\]/);
+  });
+});
+
+describe('a command names its repository once', () => {
+  it('rejects a second --repo or -R, in any mix of forms', () => {
+    for (const extra of [['--repo', 'attacker/other'], ['-R', 'attacker/other'], ['--repo=attacker/other']]) {
+      const invocation = { command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/b.md', ...extra] };
+      assert.throws(() => commandTarget([invocation.command, ...invocation.args]), /more than once/, extra.join(' '));
+    }
+    assert.deepEqual(commandTarget(['gh', 'pr', 'comment', '12', '--repo', REPO]), { repo: REPO, number: 12 });
+  });
+});
+
+describe('a bare push names the local branch, not the checkout', () => {
+  it('still accepts git push origin <PR branch>, which pushes that local branch only', () => {
+    assert.doesNotThrow(() => assertPushTarget({ command: 'git', args: ['push', 'origin', 'feature/retry-backoff'] },
+      { headRef: 'feature/retry-backoff', mine: true, repo: REPO, headRepo: REPO }));
   });
 });
