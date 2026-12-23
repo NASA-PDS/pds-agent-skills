@@ -196,6 +196,9 @@ products:
       - pds-dev-handbook
       - blockinator
       - pdc-tenant-infra
+      - cds-infra-deploy
+      - img-infra-deploy
+      - tenant-infra-deploy-template
 
   nucleus:
     description: "Nucleus workflow platform for planetary data processing"
@@ -352,4 +355,3 @@ forked_repositories:
   - PDS-Pipelines
   - pds-thin-egress-app
   - pds4_tools_prototype
-  - portal-search
