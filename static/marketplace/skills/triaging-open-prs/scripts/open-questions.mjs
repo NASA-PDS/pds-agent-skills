@@ -51,9 +51,11 @@ export class OpenQuestions {
    * @param {(questions: OpenQuestions) => any} change called with the freshly loaded questions; its result is returned
    */
   static async mutate(dir, change) {
-    return withFileLock(path.join(dir, `${FILE_NAME}.lock`), async () => {
+    return withFileLock(path.join(dir, `${FILE_NAME}.lock`), async ({ assertHeld }) => {
       const questions = await OpenQuestions.load(dir);
       const result = await change(questions);
+      // A run that lost the lock must not write its snapshot over another run's questions.
+      await assertHeld();
       await questions.save();
       return result;
     });

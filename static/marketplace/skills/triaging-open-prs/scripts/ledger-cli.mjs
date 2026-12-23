@@ -419,7 +419,7 @@ export async function run(argv, {
     const record = await readRecord(options);
     (await scopeLoader(env)).assertWritable(record.repo);
     guardMerge({ command: tail[0], args: tail.slice(1) }, record, { mergeOthers: mergeOthersEnabled(env) });
-    return { code: EXIT.OK, out: 'merge allowed' };
+    return { code: EXIT.OK, out: 'merge allowed on this record (not re-checked on fresh data; perform --class merge does that before it merges)' };
   }
 
   if (command === 'merge-allowed') {

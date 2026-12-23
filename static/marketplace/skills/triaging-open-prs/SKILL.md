@@ -243,7 +243,7 @@ Agents call the module through `scripts/ledger-cli.mjs` instead of applying thes
 | `round-trip` | none | 0, prints the new count |
 | `show` | none | 0, prints the ledger |
 | `get-record` | `--record-file <triage output file>` | 0, prints that PR's triage record as JSON; 2 when the file has no record for the locator |
-| `guard-merge` | `--record-file <triage record json> --verdict-file <verifier verdict json> -- gh pr merge <n> --repo <r> --squash` | 0 allowed, 11 rejected with the reason on stderr, 15 another author's PR without `PR_SWARM_MERGE_OTHERS=1` |
+| `guard-merge` | `--record-file <triage record json> --verdict-file <verifier verdict json> -- gh pr merge <n> --repo <r> --squash` | 0 allowed on the record as given (it does not re-fetch the PR; only `perform --class merge` re-checks on fresh data, so `guard-merge` never authorizes a merge by itself), 11 rejected with the reason on stderr, 15 another author's PR without `PR_SWARM_MERGE_OTHERS=1` |
 | `merge-allowed` | `--record-file <triage record or triage output file>` and the PR locator | 0 the PR is the user's own or `PR_SWARM_MERGE_OTHERS=1` is set, 15 the merge is left to the user (`PR_SWARM_MERGE_OTHERS=1` is not set). Run it before any merge; it checks nothing else |
 
 Exit code 2 means bad arguments or an unreadable ledger; stop and report it. Use `should-post` and `should-nudge` only to decide whether to propose a comment in a dry run; `perform` repeats the check itself. `record-comment` and `guard-merge` are for tooling that cannot call `perform`. The test suite in `tests/` checks the commands and the module.

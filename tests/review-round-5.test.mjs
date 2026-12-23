@@ -68,3 +68,18 @@ describe('a host prefix counts only for a host the swarm serves', () => {
     assert.equal(ownerOf('https://github.com/NASA-PDS/x.git'), 'nasa-pds');
   });
 });
+
+describe('question changes are not saved by a run that lost the lock', () => {
+  useDir();
+
+  it('keeps the other run\'s questions when the lock was taken over before the save', async () => {
+    const { OpenQuestions } = await import('../static/marketplace/skills/triaging-open-prs/scripts/open-questions.mjs');
+    await OpenQuestions.mutate(dir, (q) => q.add({ key: 'k1', text: 'first' }, 0));
+    await assert.rejects(OpenQuestions.mutate(dir, async (q) => {
+      q.add({ key: 'k2', text: 'second' }, 0);
+      await writeFile(path.join(dir, 'open-questions.json.lock'), 'another-run');
+    }), LockLostError);
+    const keys = (await OpenQuestions.load(dir)).open().map((q) => q.key);
+    assert.deepEqual(keys, ['k1']);
+  });
+});
