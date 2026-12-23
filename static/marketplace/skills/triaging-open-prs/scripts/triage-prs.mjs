@@ -261,6 +261,47 @@ async function fetchUnresolvedThreads(repo, number) {
   return { count: open.length, authors: unresolvedThreadAuthors(open), threadIds: open.map((t) => t.id) };
 }
 
+// Copilot's reviews are read with their commit ids, because `gh pr view` leaves the commit empty: a review counts for the
+// current head only when its commit is the head. Reviews come newest page first and the walk stops at the first match.
+const COPILOT_REVIEWS_QUERY = 'query($owner: String!, $name: String!, $number: Int!, $before: String) { repository(owner: $owner, name: $name) '
+  + '{ pullRequest(number: $number) { headRefOid reviewRequests(first: 50) { nodes { requestedReviewer { __typename ... on Bot { login } '
+  + '... on User { login } ... on Mannequin { login } ... on Team { slug } } } } reviews(last: 100, before: $before) '
+  + '{ pageInfo { hasPreviousPage startCursor } nodes { author { login } submittedAt commit { oid } } } } } }';
+const COPILOT_REVIEW_PAGES = 10;
+
+/**
+ * Copilot's review state of a GitHub PR: the reviews (author, commit id, time) read newest first until one covers the
+ * current head or the pages run out, and the logins requested to review. A review with no usable commit id is kept as it
+ * is and never matches the head.
+ * @param {string} repo owner/name
+ * @param {number} number
+ * @param {(args: string[]) => Promise<object>} [api] runs `gh` with these arguments and parses the JSON
+ * @returns {Promise<{headRefOid: string, requested: string[], reviews: {login: string|null, commitOid: string|null, submittedAt: string|null}[]}>}
+ */
+export async function fetchCopilotState(repo, number, api = (args) => cli('gh', args)) {
+  const [owner, name] = repo.split('/');
+  const reviews = [];
+  let requested = [];
+  let headRefOid = null;
+  let before = null;
+  for (let page = 0; page < COPILOT_REVIEW_PAGES; page++) {
+    const args = ['api', 'graphql', '-f', `query=${COPILOT_REVIEWS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+      '-F', `number=${number}`, ...(before ? ['-f', `before=${before}`] : [])];
+    const pr = (await api(args)).data.repository.pullRequest;
+    headRefOid = pr.headRefOid;
+    if (page === 0) requested = (pr.reviewRequests?.nodes ?? []).map((n) => n.requestedReviewer?.login ?? n.requestedReviewer?.slug).filter(Boolean);
+    const nodes = [...(pr.reviews?.nodes ?? [])].reverse();
+    reviews.push(...nodes.map((r) => ({
+      login: r.author?.login ?? null, commitOid: typeof r.commit?.oid === 'string' && r.commit.oid !== '' ? r.commit.oid : null,
+      submittedAt: r.submittedAt ?? null,
+    })));
+    if (nodes.some((r) => isCopilotLogin(r.author?.login) && r.commit?.oid && r.commit.oid === headRefOid)) break;
+    if (!pr.reviews?.pageInfo?.hasPreviousPage) break;
+    before = pr.reviews.pageInfo.startCursor;
+  }
+  return { headRefOid, requested, reviews };
+}
+
 /** True when `gh api` reports that the resource does not exist (404) or is gone (410), not an outage or a limit. */
 export function isMissingResourceError(err) {
   return err instanceof CliCommandError && /HTTP (404|410)\b/.test(err.message);
@@ -336,10 +377,10 @@ export async function loadGithub(repo, number) {
     pr = await view();
   }
   // `gh pr view` has no author association; the REST pull request endpoint does.
-  const [baseMerges, unresolvedThreads, iceboxIssues, rest] = await Promise.all([
+  const [baseMerges, unresolvedThreads, iceboxIssues, rest, copilot] = await Promise.all([
     verifiedBaseMergesFor(repo, pr), fetchUnresolvedThreads(repo, number), fetchIceboxIssues(repo, linkedIssueRefs(pr, repo)),
-    cli('gh', ['api', `repos/${repo}/pulls/${number}`])]);
-  return normalizeGithub(repo, { ...pr, authorAssociation: rest.author_association }, baseMerges, unresolvedThreads, { iceboxIssues });
+    cli('gh', ['api', `repos/${repo}/pulls/${number}`]), fetchCopilotState(repo, number)]);
+  return normalizeGithub(repo, { ...pr, authorAssociation: rest.author_association }, baseMerges, unresolvedThreads, { iceboxIssues, copilot });
 }
 
 // The only completed conclusions that count as green. GitHub itself treats NEUTRAL and SKIPPED as passing
@@ -363,6 +404,11 @@ function summarizeChecks(rollup = []) {
     }
   }
   return { failing, pending };
+}
+
+/** True for a bot or app account by its login: a dependency bot, a GitHub App, or Copilot. */
+export function isBotLogin(login) {
+  return !login || BOT_RE.test(login) || /copilot/i.test(login);
 }
 
 /** True for the Copilot reviewer account (`copilot-pull-request-reviewer`) or Copilot as a requested reviewer. */
@@ -392,7 +438,9 @@ export function latestApprovalTime(latestReviews) {
  *   commit made after the latest approval voids it (gh leaves commit.oid on reviews empty, so time is compared)
  * @param {number|{count: number, authors?: string[], threadIds?: string[]}} [unresolvedThreads] review threads not yet
  *   resolved (a count, or the detail from GitHub); any of them keeps a PR from `merge`
- * @param {{iceboxIssues?: string[]}} [extras] linked issues carrying the `icebox` label, as "owner/repo#number"
+ * @param {{iceboxIssues?: string[], copilot?: {reviews: {login: string|null, commitOid: string|null}[], requested?: string[]}}} [extras]
+ *   linked issues carrying the `icebox` label, as "owner/repo#number"; and Copilot's reviews with their commit ids and
+ *   the reviewers requested (from `fetchCopilotState`). Without `copilot`, Copilot counts as not having reviewed the head.
  */
 export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unresolvedThreads = 0, extras = {}) {
   const threads = typeof unresolvedThreads === 'number' ? { count: unresolvedThreads } : unresolvedThreads;
@@ -404,9 +452,9 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
   const staleApproval = changedAfterApproval.length > 0;
   // An approved PR whose approval has no usable time cannot be compared with its commits, so nothing proves the
   // approval is current. That is "unverifiable", never "current".
-  const headCommit = (pr.commits ?? []).find((c) => c.oid === pr.headRefOid) ?? (pr.commits ?? []).at(-1);
-  const copilotReviewedAt = reviews.filter((r) => isCopilotLogin(r.author?.login)).map((r) => r.submittedAt).sort().pop();
-  const copilotReviewedHead = Boolean(copilotReviewedAt && headCommit?.committedDate && copilotReviewedAt >= headCommit.committedDate);
+  // A review covers the current head only when its own commit id is the head; a review without a usable commit id does not.
+  const copilotReviewedHead = Boolean(pr.headRefOid) && (extras.copilot?.reviews ?? []).some(
+    (r) => isCopilotLogin(r.login) && typeof r.commitOid === 'string' && r.commitOid !== '' && r.commitOid === pr.headRefOid);
   const approvalTimeUsable = approvedAt !== null && Number.isFinite(Date.parse(approvedAt));
   return {
     provider: 'github', repo, number: pr.number, title: pr.title, url: pr.url,
@@ -432,10 +480,11 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
     firstTimeContributor: ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'].includes(pr.authorAssociation),
     // A contributor's fork: the swarm comments and reviews there, and never pushes to its branch.
     isCrossRepository: Boolean(pr.isCrossRepository),
-    // Whether Copilot reviewed the current head (its latest review is not older than the head commit), and whether it
-    // is already a requested reviewer. For a fork PR in the review route, neither means the swarm requests Copilot.
+    // Whether Copilot reviewed the current head (a review whose commit is the head) and whether it is a requested
+    // reviewer. For a PR the swarm reviews, neither means the swarm requests Copilot.
     copilotReviewedHead,
-    copilotRequested: (pr.reviewRequests ?? []).some((r) => isCopilotLogin(r.login ?? r.slug ?? r.name)),
+    copilotRequested: (pr.reviewRequests ?? []).some((r) => isCopilotLogin(r.login ?? r.slug ?? r.name))
+      || (extras.copilot?.requested ?? []).some(isCopilotLogin),
     // The repository that holds the PR's branch: the fork for a cross-repository PR, otherwise the PR's own repository.
     headRepo: pr.isCrossRepository && pr.headRepositoryOwner?.login && pr.headRepository?.name
       ? `${pr.headRepositoryOwner.login}/${pr.headRepository.name}` : repo,
@@ -504,6 +553,8 @@ export function normalizeGitlab(mr, detail, approvals) {
 }
 
 // -------------------------------------------------------- classification
+
+const REVIEWED_ROUTES = new Set(['review', 'request-changes']);
 
 /** A routing decision: the route and the reasons behind it. */
 function decision(route, ...reasons) {
@@ -638,9 +689,10 @@ export function classify(rec, {
     ? decision('skip', placement.reason)
     : decide(rec, { mine, stale, idleDays, staleDays, keepOpen: onKeepOpenList });
   const scoped = placement === null ? {} : { scope: placement.status, writesAllowed: !outOfScope };
-  // A fork PR waiting for review gets a request for Copilot when Copilot has not reviewed its head or been asked.
-  const copilotRequestNeeded = rec.provider === 'github' && rec.isCrossRepository === true && route === 'review'
-    && rec.copilotReviewedHead !== true && rec.copilotRequested !== true;
+  // A PR the swarm reviews (route review or request-changes) gets a request for Copilot when Copilot has not reviewed its
+  // current head and is not already requested. Never for a bot's PR, a draft, or a repository that is out of scope.
+  const copilotRequestNeeded = rec.provider === 'github' && REVIEWED_ROUTES.has(route) && !rec.isDraft
+    && !outOfScope && !isBotLogin(rec.author) && rec.copilotReviewedHead !== true && rec.copilotRequested !== true;
   return { ...rec, ...scoped, mine, idleDays, ageDays, stale, route, reasons, copilotRequestNeeded };
 }
 

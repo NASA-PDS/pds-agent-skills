@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
+import { classify, fetchCopilotState } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import { EXIT, run } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
 import {
   COMMENT_KINDS, COPILOT_REVIEWER_FIELD, WriteShapeError, assertCommandMatchesClass, assertCopilotRequestAllowed, assertPushTarget,
@@ -13,8 +13,8 @@ import {
   AGENTS_DIR, NOW, OPTIONS, OWN, PRODUCTS_FIXTURE, SKILL_DIR, githubRecordPatched,
 } from './helpers.mjs';
 
-// A contributor's fork is left strictly alone: the swarm never pushes to it. It comments and reviews, and asks Copilot to
-// review a fork PR once per head when Copilot has neither reviewed that head nor been requested.
+// A contributor's fork is left strictly alone: the swarm never pushes to it. For every PR it reviews, the swarm asks
+// Copilot to review once per head when Copilot has neither reviewed that head (by the review's commit id) nor been requested.
 
 const REPO = 'example-org/example-app';
 const SHA = '1111111111111111111111111111111111111111';
@@ -83,33 +83,110 @@ describe('a fork PR is never pushed to', () => {
   });
 });
 
-describe('the triage record says whether Copilot reviewed the head or was requested', () => {
-  const copilot = { login: 'copilot-pull-request-reviewer' };
+describe('the triage record says whether Copilot reviewed the current head or was requested', () => {
+  const HEAD = githubRecordPatched('outsideContributor', {}).head;
+  const OLD = 'ffffffffffffffffffffffffffffffffffffffff';
+  const review = (commitOid, extra = {}) => ({ login: 'copilot-pull-request-reviewer', commitOid, submittedAt: '2026-12-01T00:00:00Z', ...extra });
 
-  it('asks for Copilot on a fork PR in the review route that Copilot has not seen', () => {
-    const rec = forkRecord();
+  it('asks for Copilot on any PR in the review route that Copilot has not reviewed at its head', () => {
+    for (const rec of [classify(githubRecordPatched('outsideContributor', {}), OPTIONS), forkRecord()]) {
+      assert.equal(rec.route, 'review');
+      assert.equal(rec.copilotReviewedHead, false);
+      assert.equal(rec.copilotRequested, false);
+      assert.equal(rec.copilotRequestNeeded, true);
+    }
+  });
+
+  it('asks in the request-changes route too, so a PR with open threads still gets Copilot\'s review', () => {
+    const rec = classify(githubRecordPatched('outsideContributor', {}, REPO, { copilot: { reviews: [review(OLD)] } }), OPTIONS);
+    const withThreads = classify(
+      { ...githubRecordPatched('outsideContributor', {}), unresolvedDiscussions: true, unresolvedThreadCount: 1 }, OPTIONS);
     assert.equal(rec.route, 'review');
-    assert.equal(rec.copilotReviewedHead, false);
-    assert.equal(rec.copilotRequested, false);
-    assert.equal(rec.copilotRequestNeeded, true);
+    assert.equal(withThreads.route, 'request-changes');
+    assert.equal(withThreads.copilotRequestNeeded, true);
   });
 
-  it('does not ask when Copilot reviewed the current head or is already requested', () => {
-    // The head commit is dated 2026-11-30 in the fixture, so a review after that covers it and one before does not.
-    const after = forkRecord({ latestReviews: [{ author: copilot, state: 'COMMENTED', submittedAt: '2026-12-01T00:00:00Z' }] });
-    assert.equal(after.copilotReviewedHead, true);
-    assert.equal(after.copilotRequestNeeded, false);
-    const before = forkRecord({ latestReviews: [{ author: copilot, state: 'COMMENTED', submittedAt: '2026-11-29T00:00:00Z' }] });
-    assert.equal(before.copilotReviewedHead, false);
-    assert.equal(before.copilotRequestNeeded, true);
-    const requested = forkRecord({ reviewRequests: [{ __typename: 'Bot', login: 'copilot-pull-request-reviewer' }] });
-    assert.equal(requested.copilotRequested, true);
-    assert.equal(requested.copilotRequestNeeded, false);
+  it('counts a review as covering the head only when its commit is the head', () => {
+    const at = (reviews, patch = {}) => classify(githubRecordPatched('outsideContributor', patch, REPO, { copilot: { reviews } }), OPTIONS);
+    assert.equal(at([review(HEAD)]).copilotReviewedHead, true);
+    assert.equal(at([review(HEAD)]).copilotRequestNeeded, false);
+    assert.equal(at([review(OLD)]).copilotReviewedHead, false);
+    assert.equal(at([review(OLD)]).copilotRequestNeeded, true);
+    // No usable commit id: not a review of the current head.
+    for (const commitOid of [null, undefined, '']) assert.equal(at([review(commitOid)]).copilotReviewedHead, false, String(commitOid));
+    // Only Copilot's own review counts.
+    assert.equal(at([review(HEAD, { login: 'some-person' })]).copilotReviewedHead, false);
+    assert.equal(githubRecordPatched('outsideContributor', {}).copilotReviewedHead, false, 'no Copilot data means not reviewed');
   });
 
-  it('never asks for a PR from the PR\'s own repository', () => {
-    const rec = classify(githubRecordPatched('outsideContributor', {}), OPTIONS);
-    assert.equal(rec.copilotRequestNeeded, false);
+  it('is not fooled by a rebased or backdated head commit, which the old time comparison got wrong', () => {
+    // The head commit is backdated to before the review, so a time comparison called an older review current.
+    const backdated = { commits: [{ oid: HEAD, committedDate: '2026-11-01T00:00:00Z', messageHeadline: 'Rebased' }] };
+    const onOldCommit = githubRecordPatched('outsideContributor', backdated, REPO, { copilot: { reviews: [review(OLD, { submittedAt: '2026-12-01T00:00:00Z' })] } });
+    assert.equal(onOldCommit.copilotReviewedHead, false, 'a review of an earlier commit is not a review of this head, whatever the dates say');
+    // The review is of the head, though dated before the head commit (clock skew, a rebase): still current.
+    const skewed = { commits: [{ oid: HEAD, committedDate: '2026-12-20T00:00:00Z', messageHeadline: 'Late' }] };
+    const onHead = githubRecordPatched('outsideContributor', skewed, REPO, { copilot: { reviews: [review(HEAD, { submittedAt: '2026-12-01T00:00:00Z' })] } });
+    assert.equal(onHead.copilotReviewedHead, true);
+  });
+
+  it('does not ask when Copilot is already a requested reviewer', () => {
+    const viaGh = classify(githubRecordPatched('outsideContributor', { reviewRequests: [{ __typename: 'Bot', login: 'copilot-pull-request-reviewer' }] }), OPTIONS);
+    const viaGraphql = classify(githubRecordPatched('outsideContributor', {}, REPO, { copilot: { reviews: [], requested: ['copilot-pull-request-reviewer'] } }), OPTIONS);
+    for (const rec of [viaGh, viaGraphql]) {
+      assert.equal(rec.copilotRequested, true);
+      assert.equal(rec.copilotRequestNeeded, false);
+    }
+  });
+
+  it('never asks for a draft, a bot\'s PR, another route, or a repository outside the swarm\'s scope', () => {
+    assert.equal(classify(githubRecordPatched('draftIdle', {}), OPTIONS).copilotRequestNeeded, false);
+    assert.equal(classify(githubRecordPatched('approvedClean', {}), OPTIONS).copilotRequestNeeded, false, 'an approved PR routes to merge or skip');
+    const bot = classify({ ...githubRecordPatched('outsideContributor', {}), author: 'some-tool[bot]' }, OPTIONS);
+    assert.equal(bot.copilotRequestNeeded, false);
+    const outside = classify(githubRecordPatched('outsideContributor', {}), { ...OPTIONS, scope: { statusOf: () => ({ status: 'ignored', reason: 'x' }) } });
+    assert.equal(outside.copilotRequestNeeded, false);
+  });
+});
+
+describe('Copilot\'s reviews are read from GraphQL with their commit ids', () => {
+  const HEAD = githubRecordPatched('outsideContributor', {}).head;
+  const page = (nodes, { hasPreviousPage = false, startCursor = null, requests = [] } = {}) => ({
+    data: { repository: { pullRequest: {
+      headRefOid: HEAD,
+      reviewRequests: { nodes: requests.map((login) => ({ requestedReviewer: { __typename: 'Bot', login } })) },
+      reviews: { pageInfo: { hasPreviousPage, startCursor }, nodes },
+    } } },
+  });
+  const node = (login, oid) => ({ author: { login }, submittedAt: '2026-12-01T00:00:00Z', commit: oid === undefined ? null : { oid } });
+
+  it('finds a review of the head, newest first, and the requested reviewers', async () => {
+    const state = await fetchCopilotState(REPO, 12, async () => page([node('a', 'x'), node('copilot-pull-request-reviewer', HEAD)], { requests: ['copilot-pull-request-reviewer'] }));
+    assert.equal(state.reviews[0].commitOid, HEAD);
+    assert.deepEqual(state.requested, ['copilot-pull-request-reviewer']);
+    assert.equal(githubRecordPatched('outsideContributor', {}, REPO, { copilot: state }).copilotReviewedHead, true);
+  });
+
+  it('pages back through older reviews until it finds one of the head, and stops there', async () => {
+    const calls = [];
+    const pages = [
+      page([node('someone', 'x')], { hasPreviousPage: true, startCursor: 'c1' }),
+      page([node('copilot-pull-request-reviewer', HEAD)], { hasPreviousPage: true, startCursor: 'c2' }),
+      page([node('other', 'y')]),
+    ];
+    const state = await fetchCopilotState(REPO, 12, async (args) => { calls.push(args); return pages[calls.length - 1]; });
+    assert.equal(calls.length, 2, 'it stops at the page that holds the match');
+    assert.ok(calls[1].includes('before=c1'));
+    assert.equal(githubRecordPatched('outsideContributor', {}, REPO, { copilot: state }).copilotReviewedHead, true);
+  });
+
+  it('treats a review with no commit as not covering the head, and gives up after the last page', async () => {
+    const state = await fetchCopilotState(REPO, 12, async () => page([node('copilot-pull-request-reviewer', undefined)]));
+    assert.equal(state.reviews[0].commitOid, null);
+    assert.equal(githubRecordPatched('outsideContributor', {}, REPO, { copilot: state }).copilotReviewedHead, false);
+    let pages = 0;
+    await fetchCopilotState(REPO, 12, async () => { pages++; return page([node('x', 'y')], { hasPreviousPage: true, startCursor: 'c' }); });
+    assert.ok(pages <= 10, 'the walk is capped');
   });
 });
 
@@ -142,11 +219,15 @@ describe('the Copilot request is one exact command', () => {
     }
   });
 
-  it('is allowed only for a GitHub fork PR that Copilot has neither reviewed nor been asked to review', () => {
-    assert.doesNotThrow(() => assertCopilotRequestAllowed(forkRecord()));
-    assert.throws(() => assertCopilotRequestAllowed({ ...forkRecord(), copilotReviewedHead: true }), WriteShapeError);
-    assert.throws(() => assertCopilotRequestAllowed({ ...forkRecord(), copilotRequested: true }), WriteShapeError);
-    assert.throws(() => assertCopilotRequestAllowed(classify(githubRecordPatched('outsideContributor', {}), OPTIONS)), WriteShapeError);
+  it('is allowed for any non-draft GitHub PR from a person, in scope and in the review or request-changes route, that Copilot has neither reviewed nor been asked to review', () => {
+    const own = classify(githubRecordPatched('outsideContributor', {}), OPTIONS);
+    for (const rec of [forkRecord(), own, { ...own, route: 'request-changes' }]) assert.doesNotThrow(() => assertCopilotRequestAllowed(rec));
+    for (const patch of [
+      { copilotReviewedHead: true }, { copilotRequested: true }, { route: 'merge' }, { route: 'update' }, { isDraft: true },
+      { writesAllowed: false }, { provider: 'gitlab' }, { author: 'some-tool[bot]' }, { author: undefined },
+    ]) {
+      assert.throws(() => assertCopilotRequestAllowed({ ...own, ...patch }), WriteShapeError, JSON.stringify(patch));
+    }
   });
 });
 
@@ -181,9 +262,16 @@ describe('the Copilot request goes through perform once per head', () => {
     assert.equal(calls.length, 0);
   });
 
-  it('is refused for a PR that is not a fork', async () => {
-    const file = await recordFile(classify(githubRecordPatched('outsideContributor', {}), OPTIONS));
-    await assert.rejects(perform(args(file), { writes: 'review' }), WriteShapeError);
+  it('is issued for a PR that is not a fork, and refused for a draft or a bot\'s PR', async () => {
+    const calls = [];
+    const runner = async (inv) => { calls.push(inv); return 'requested'; };
+    const own = classify(githubRecordPatched('outsideContributor', {}), OPTIONS);
+    assert.equal((await perform(args(await recordFile(own)), { writes: 'review', runner })).code, EXIT.OK);
+    assert.equal(calls.length, 1);
+    for (const patch of [{ isDraft: true }, { author: 'some-tool[bot]' }]) {
+      await assert.rejects(perform(args(await recordFile({ ...own, ...patch }), '3333333333333333333333333333333333333333'), { writes: 'review', runner }), WriteShapeError);
+    }
+    assert.equal(calls.length, 1);
   });
 
   it('pr-triage documents the one command, with its kind and head', async () => {

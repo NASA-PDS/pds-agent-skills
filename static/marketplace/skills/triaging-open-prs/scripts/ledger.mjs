@@ -12,7 +12,7 @@ import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { acquireFileLock, releaseFileLock, withFileLock } from './file-lock.mjs';
-import { isInfraRepo, isReleasePr } from './triage-prs.mjs';
+import { isBotLogin, isInfraRepo, isReleasePr } from './triage-prs.mjs';
 
 export class LedgerError extends Error {}
 export class MergeGuardError extends Error {}
@@ -505,12 +505,14 @@ function assertCopilotRequestCall(argv) {
 }
 
 /**
- * Throw unless a Copilot review may be requested for this PR now: it is a contributor's fork on GitHub, and Copilot
- * has neither reviewed its current head nor been requested already. The triage record carries both facts.
+ * Throw unless a Copilot review may be requested for this PR now: a GitHub PR the swarm reviews (route `review` or
+ * `request-changes`), not a draft, not a bot's, in a repository the swarm serves, which Copilot has neither reviewed at
+ * its current head nor been requested on already. The triage record carries these facts.
  */
 export function assertCopilotRequestAllowed(record) {
-  if (record.provider !== 'github' || !isForkPr(record)) {
-    throw new WriteShapeError("Copilot is requested only for a contributor's fork PR on GitHub");
+  if (record.provider !== 'github' || !['review', 'request-changes'].includes(record.route) || record.isDraft === true
+    || record.writesAllowed === false || isBotLogin(record.author)) {
+    throw new WriteShapeError('Copilot is requested only for a non-draft GitHub PR from a person, in a repository the swarm serves, that is in the review or request-changes route');
   }
   if (record.copilotReviewedHead === true || record.copilotRequested === true) {
     throw new WriteShapeError('Copilot has already reviewed the current head or is already requested');

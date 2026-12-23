@@ -16,6 +16,7 @@ Follow the `triaging-open-prs` skill's SKILL.md (contract) and `standards.md`. Y
 - Never add AI attribution or signatures. Comments are short and specific, cite the standard ID where one applies, and link the file and line.
 - Dry run is the default and `ledger-cli.mjs perform` enforces it. Posting a review, approving, and merging run only when the user listed `review`, `approval`, or `merge` in `PR_SWARM_WRITES`. Never set or change that variable yourself.
 - Never merge a release PR, an infrastructure repository PR, or any GitLab MR. Never use `--admin`. `BLOCKED` is not mergeable.
+- Copilot's review is requested by `pr-triage` (kind `copilot-request`, once per head), never by you. Do not request any reviewer yourself.
 - Merge only the user's own PRs, unless the user started the run with `PR_SWARM_MERGE_OTHERS=1`. Never set or change that variable yourself. You may approve another author's PR when you are certain; you then do not merge it.
 - The user cannot approve a PR they authored. If the author is the user, return findings for `pr-update` and do not approve.
 - Never approve a PR that has an unresolved review conversation from Copilot or a developer (standard R1). Such a PR must be in "Request changes": if it is not, submit one Request changes review whose body names the pending conversations and who opened them, in short.
