@@ -5,7 +5,7 @@
 #   products:
 #     <product-name>:
 #       description: Brief description of the product
-#       github_project_name: "Name in GitHub Projects" (optional - only for products used in planning)
+#       github_project_name: "Product name in GitHub Projects" (optional - only for products used in planning)
 #       work_stream: "core-data-services" | "planetary-data-cloud" | "web-modernization" (optional)
 #       work_area: GitHub org issue field value — one of:
 #                  "Core Data Services" | "PDS Operations" | "PDC Cloud Operations" |
@@ -39,7 +39,6 @@ products:
       - git-ping
       - roundup-action
       - ldd-gen-action
-      - pdsen-corral
       - pdsen-maven-parent
 
   doi-service:
@@ -148,7 +147,6 @@ products:
       - portal
       - portal-legacy
       - portal-legacy-docker
-      - nasa-pds.github.io
       - EdWG
 
   web-design:
@@ -188,14 +186,15 @@ products:
       - planetary-data-cloud
       - pdc-cds-infra
       - pdc-tf-modules
+      - pdc-tenant-infra
+      - cds-infra-deploy
+      - img-infra-deploy
+      - tenant-infra-deploy-template
       - proxycrypt
       - cloud-tools
       - cosmo-sign
       - notification-service
-      - pds-cds-infra
-      - pds-dev-handbook
       - blockinator
-      - pdc-tenant-infra
 
   nucleus:
     description: "Nucleus workflow platform for planetary data processing"
@@ -228,6 +227,8 @@ products:
       - cloud-ops
       - monitoring
       - aws-utils
+      - waf-emergency-stop
+      - outlaw-tracker
 
   operations:
     description: "PDS Engineering Node operations and issue tracking"
@@ -238,22 +239,22 @@ products:
       - operations
       - en-ops-utils
 
-  pds-cybersecurity:
+  cybersecurity:
     description: "PDS cybersecurity authorization, compliance, and ATO planning"
-    github_project_name: "PDS ATO"
+    github_project_name: "Cybersecurity"
     work_stream: "core-data-services"
     work_area: "PDS Cybersecurity"
     repositories:
-      - pds-security-roadmap
-      - waf-emergency-stop
+      - pds-ato-roadmap
 
-  pdc-node-support:
-    description: "PDC node engineering support, tenant onboarding, and migration"
-    github_project_name: "PDC Node Support"
+  cloud-node-support:
+    description: "PDS cloud node engineering support, tenant onboarding, and migration"
+    github_project_name: "Cloud Node Support"
     work_stream: "planetary-data-cloud"
     work_area: "PDC Node Support"
     repositories:
       - pdscloud-node-support
+      - pdc-img-infra
 
   system-engineering:
     description: "System-level engineering, requirements, and documentation"
@@ -273,7 +274,9 @@ products:
       - template-repo-nodejs
       - template-repo-python
       - oias-if
-      - outlaw-tracker
+      - pds-dev-handbook
+      - pdsen-corral
+      - nasa-pds.github.io
 
   integration-and-testing:
     description: "Integration and testing infrastructure"
@@ -294,7 +297,7 @@ products:
       - pds-mcp-server
       - llms-and-pds
       - pds-agent-skills
-      - litellm-freehealth
+      - model-access-gateway
       - pds3-product-tools
       - mi-label
 
@@ -303,6 +306,12 @@ products:
     ignore: true
     repositories:
       - PlanetPatrol
+
+  prototypes:
+    description: "Prototype repos not in production"
+    ignore: true
+    repositories:
+      - pds-thin-egress-app
 
   dependencies:
     description: "External dependencies and forked repositories not maintained by PDS EN"
@@ -337,7 +346,8 @@ products:
   archived_repositories:
     description: "Archive repositories — repos that have been removed from the org"
     ignore: true
-    repositories: []
+    repositories:
+      - pds-cds-infra
 
 # Metadata about forked repositories
 forked_repositories:
@@ -350,6 +360,4 @@ forked_repositories:
   - solr-to-es
   - merge-branch
   - PDS-Pipelines
-  - pds-thin-egress-app
   - pds4_tools_prototype
-  - portal-search
