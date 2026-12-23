@@ -27,7 +27,7 @@ const exists = (file) => stat(file).then(() => true, (err) => {
 
 describe('#78 a state directory that does not exist yet', () => {
   const ctx = (state, extra = {}) => ({
-    env: { PR_SWARM_STATE_DIR: state, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(extra.writes ? { PR_SWARM_WRITES: extra.writes } : {}) },
+    env: { PR_SWARM_STATE_DIR: state, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...(extra.writes ? { PR_SWARM_WRITES: extra.writes } : {}) },
     now: () => NOW,
     runner: async () => 'https://example.com/posted/1',
   });
@@ -135,7 +135,7 @@ describe('#75 the verdict file may carry notes', () => {
     await writeFile(recordFile, JSON.stringify(classify(githubRecord('approvedClean'), OWN)));
     await writeFile(verdictFile, JSON.stringify(verdict({ notes: 'a caveat' })));
     const merge = ['guard-merge', '--record-file', recordFile, '--verdict-file', verdictFile, '--', 'gh', 'pr', 'merge', String(record.number), '--repo', REPO, '--squash'];
-    const result = await run(merge, { env: { PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE } });
+    const result = await run(merge, { env: { PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org' } });
     assert.equal(result.code, EXIT.OK);
   });
 });

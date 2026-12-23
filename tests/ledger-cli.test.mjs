@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ScopeError } from '../static/marketplace/skills/triaging-open-prs/scripts/scope.mjs';
 import { classify } from '../static/marketplace/skills/triaging-open-prs/scripts/triage-prs.mjs';
 import { CliUsageError, EXIT, parseArgv, run } from '../static/marketplace/skills/triaging-open-prs/scripts/ledger-cli.mjs';
 import {
@@ -33,7 +34,7 @@ async function cli(...args) {
   try {
     const { stdout, stderr } = await execFileAsync(
       process.execPath, [CLI, ...args],
-      { env: { ...process.env, PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE } },
+      { env: { ...process.env, PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org' } },
     );
     return { code: 0, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {
@@ -135,13 +136,13 @@ describe('#78 ledger command line: merge guard', () => {
 
   it('allows a plain squash merge of a record routed to merge with a passing verdict', async () => {
     const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
-    const passed = ['--verifier-verdict', 'pass', '--verifier-head', SHA];
+    const passed = ['--verifier-verdict', 'pass', '--verifier-head', SHA, '--verifier-pr', 'example-org/example-app#12'];
     assert.equal((await cli('guard-merge', '--record-file', file, ...passed, ...merge)).code, EXIT.OK);
   });
 
   it('rejects a pass that covers an earlier head, and a pass with no head', async () => {
     const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
-    const earlier = await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', NEW_SHA, ...merge);
+    const earlier = await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', NEW_SHA, '--verifier-pr', 'example-org/example-app#12', ...merge);
     assert.equal(earlier.code, EXIT.REJECTED);
     assert.match(earlier.stderr, /different commit/);
     assert.equal((await cli('guard-merge', '--record-file', file, '--verifier-verdict', 'pass', ...merge)).code, EXIT.REJECTED);
@@ -197,7 +198,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
   // By default the fresh re-check before a merge returns the record it was given; a test passes its own to change it.
   const perform = (args, { writes, runner, refresh = async (record) => record }) => run(['perform', ...args], {
     env: {
-      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
     },
     runner,
     refresh,
@@ -254,7 +255,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     const runner = recordingRunner();
     const args = ['--class', 'comment', ...PR, '--kind', 'ping-author', '--sha', SHA,
       '--', 'gh', 'pr', 'comment', '12', '--repo', 'evil/example-org/example-app', '--body-file', '/tmp/body.md'];
-    await assert.rejects(perform(args, { writes: 'comment', runner }), WriteShapeError);
+    await assert.rejects(perform(args, { writes: 'comment', runner }), (err) => err instanceof WriteShapeError || err instanceof ScopeError);
     assert.equal(runner.calls.length, 0);
   });
 
@@ -292,7 +293,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
   it('merge: a dry run without the class, the guard with it, and the exact command only', async () => {
     const runner = recordingRunner('merged');
     const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
-    const base = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, ...mergeCmd];
+    const base = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, '--verifier-pr', 'example-org/example-app#12', ...mergeCmd];
     assert.equal((await perform(base, { runner })).code, EXIT.DRY_RUN);
     assert.equal((await perform(base, { writes: 'comment', runner })).code, EXIT.DRY_RUN);
     assert.equal(runner.calls.length, 0);
@@ -304,9 +305,9 @@ describe('#78 ledger command line: every write goes through the gate', () => {
     const runner = recordingRunner('merged');
     const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
     const noVerdict = ['--class', 'merge', '--record-file', file, ...mergeCmd];
-    const otherPr = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA,
+    const otherPr = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, '--verifier-pr', 'example-org/example-app#12',
       '--', 'gh', 'pr', 'merge', '99', '--repo', 'example-org/example-app', '--squash'];
-    const earlierHead = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', NEW_SHA, ...mergeCmd];
+    const earlierHead = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', NEW_SHA, '--verifier-pr', 'example-org/example-app#12', ...mergeCmd];
     await assert.rejects(perform(noVerdict, { writes: 'merge', runner }), MergeGuardError);
     await assert.rejects(perform(otherPr, { writes: 'merge', runner }), MergeGuardError);
     await assert.rejects(perform(earlierHead, { writes: 'merge', runner }), MergeGuardError);
@@ -316,7 +317,7 @@ describe('#78 ledger command line: every write goes through the gate', () => {
   it('merge: re-checks the PR on fresh data first, and only when merge is enabled', async () => {
     const runner = recordingRunner('merged');
     const file = await recordFile(classify(githubRecord('approvedClean'), OWN));
-    const args = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, ...mergeCmd];
+    const args = ['--class', 'merge', '--record-file', file, '--verifier-verdict', 'pass', '--verifier-head', SHA, '--verifier-pr', 'example-org/example-app#12', ...mergeCmd];
     let refreshed = 0;
     const blockedNow = async () => {
       refreshed += 1;
@@ -376,7 +377,7 @@ describe('#78 ledger command line: records, verdict files, pushes, and thread re
     remoteUrl = async () => 'git@github.com:example-org/example-app.git',
   } = {}) => run(['perform', ...args], {
     env: {
-      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
     },
     runner,
     refresh,
@@ -654,7 +655,7 @@ describe('#78 ledger command line: a review, an approval, and a thread reply are
     remoteUrl = async () => 'git@github.com:example-org/example-app.git',
   }) => run(['perform', ...args], {
     env: {
-      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
     },
     runner,
     refresh: async (record) => record,

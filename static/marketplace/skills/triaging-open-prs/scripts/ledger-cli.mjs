@@ -15,7 +15,7 @@
 //   node ledger-cli.mjs round-trip     ...
 //   node ledger-cli.mjs guard-merge    --record-file <triage record json> --verdict-file <verifier verdict json>
 //                                      -- gh pr merge <n> --repo <r> --squash
-//                                      (or --verifier-verdict <pass|fix|block|hold> --verifier-head <commit> in place of --verdict-file)
+//                                      (or --verifier-verdict <pass|fix|block|hold> --verifier-head <commit> --verifier-pr <owner/repo#number> in place of --verdict-file)
 //   node ledger-cli.mjs merge-allowed  --record-file <triage record json> [--provider github --repo owner/name --number 12]
 //                                      (exit 0: your own PR, or the run started with PR_SWARM_MERGE_OTHERS=1; exit 15: merge left to the user)
 //   node ledger-cli.mjs perform        --class <write class> [--record-file <json> --verdict-file <json>]
@@ -157,15 +157,16 @@ function selectRecord(parsed, options) {
 
 /** The verifier's verdict and the commit it covers, from a verdict file or from the two flags. */
 async function readVerdict(options) {
-  const flags = options['verifier-verdict'] !== undefined || options['verifier-head'] !== undefined;
+  const flags = ['verifier-verdict', 'verifier-head', 'verifier-pr'].some((name) => options[name] !== undefined);
   if (options['verdict-file'] !== undefined) {
-    if (flags) throw new CliUsageError('Give --verdict-file, or --verifier-verdict with --verifier-head, not both');
+    if (flags) throw new CliUsageError('Give --verdict-file, or --verifier-verdict with --verifier-head and --verifier-pr, not both');
     const { verdict, headSha, pr } = validateVerdict(await readJsonFile(options['verdict-file'], 'a verifier verdict'));
     return { verifierVerdict: verdict, verifierHead: headSha, verifierPr: pr };
   }
   return {
     ...(options['verifier-verdict'] === undefined ? {} : { verifierVerdict: options['verifier-verdict'] }),
     ...(options['verifier-head'] === undefined ? {} : { verifierHead: options['verifier-head'] }),
+    ...(options['verifier-pr'] === undefined ? {} : { verifierPr: options['verifier-pr'] }),
   };
 }
 

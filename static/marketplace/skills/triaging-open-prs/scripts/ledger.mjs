@@ -311,8 +311,8 @@ export function guardMerge(invocation, record, { mergeOthers = false } = {}) {
   }
   // A verdict file also names its PR. Two PRs can share a head commit, so the head alone does not bind a verdict to one.
   const thisPr = `${record.repo}#${record.number}`;
-  if (record.verifierPr !== undefined && record.verifierPr.toLowerCase() !== thisPr.toLowerCase()) {
-    throw new MergeGuardError(`The pr-verifier verdict is for ${record.verifierPr}, not ${thisPr}`);
+  if (typeof record.verifierPr !== 'string' || record.verifierPr.toLowerCase() !== thisPr.toLowerCase()) {
+    throw new MergeGuardError(`The pr-verifier verdict is for ${record.verifierPr ?? 'no PR'}, not ${thisPr}`);
   }
   // The command must target exactly the PR that was classified, in the squash form, with no other flags.
   const expected = ['gh', 'pr', 'merge', String(record.number), '--repo', record.repo, '--squash'];
@@ -550,8 +550,8 @@ function assertPushIsVerified(record) {
     throw new WriteShapeError("The pr-verifier verdict covers a different commit than the PR's current head");
   }
   const thisPr = `${record.repo}#${record.number}`;
-  if (record.verifierPr !== undefined && record.verifierPr.toLowerCase() !== thisPr.toLowerCase()) {
-    throw new WriteShapeError(`The pr-verifier verdict is for ${record.verifierPr}, not ${thisPr}`);
+  if (typeof record.verifierPr !== 'string' || record.verifierPr.toLowerCase() !== thisPr.toLowerCase()) {
+    throw new WriteShapeError(`The pr-verifier verdict is for ${record.verifierPr ?? 'no PR'}, not ${thisPr}`);
   }
 }
 
@@ -574,7 +574,8 @@ export function assertPushTarget(invocation, record) {
   if (record.isCrossRepository === true && record.maintainerCanModify !== true) {
     throw new WriteShapeError("This PR's branch is in a fork whose author did not allow maintainer edits, so it cannot be pushed to");
   }
-  if (record.mine === false) assertPushIsVerified(record);
+  // Unknown ownership counts as someone else's PR, as it does for a merge.
+  if (record.mine !== true) assertPushIsVerified(record);
   // Only these options. Anything else can push more than the one branch (--follow-tags, --tags, --all), push to a
   // different remote (--repo), or skip the hooks (--no-verify).
   const unsupported = argv.slice(2).find((a) => a.startsWith('-') && !ALLOWED_PUSH_OPTIONS.has(a));
@@ -679,6 +680,9 @@ export function createWriteGate({ enabled = [], runner, mergeOthers = false }) {
       throw new MergeGuardError('--admin is never allowed');
     }
     assertCommandMatchesClass(writeClass, invocation);
+    // A host override could send the write to another service than the one the ledger records.
+    const override = (invocation.args ?? []).find((a) => /^--hostname(=|$)/.test(a));
+    if (override !== undefined) throw new WriteShapeError('--hostname is not allowed: a write goes to the configured host only');
     if (writeClass === 'push') assertPushTarget(invocation, record);
     // Another author's PR is not merged without the user's opt-in, in a dry run too: the swarm approves it and leaves the merge.
     if (writeClass === 'merge') assertMergeAllowedForAuthor(record ?? {}, mergeOthers);

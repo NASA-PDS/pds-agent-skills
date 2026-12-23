@@ -29,13 +29,33 @@ export function repoName(repo) {
 }
 
 /**
+ * The owner (GitHub organization or GitLab group) of an `owner/name` path, lower case. A scheme and a host prefix are
+ * dropped first. A bare name has no owner.
+ */
+export function ownerOf(repo) {
+  const parts = String(repo).trim().toLowerCase().replace(/^https?:\/\//, '').split('/').filter(Boolean);
+  if (parts.length > 1 && parts[0].includes('.')) parts.shift();
+  return parts.length > 1 ? parts[0] : '';
+}
+
+/** The owners whose repositories the swarm serves: `PR_SWARM_OWNERS` (comma separated), else `nasa-pds`. */
+export function ownersFrom(env = process.env) {
+  const list = (env.PR_SWARM_OWNERS ?? 'nasa-pds').split(',').map((o) => o.trim().toLowerCase()).filter(Boolean);
+  return new Set(list.length > 0 ? list : ['nasa-pds']);
+}
+
+/**
  * Where a repository stands: forks and ignored products first, then products the swarm serves.
  * @param {string} repo `owner/name` (a GitLab `group/project` path works the same)
  * @param {{ignored: Set<string>, mapped: Set<string>, forked: Set<string>}} config the parsed products file
+ * @param {Set<string>} [owners] the owners that count; a repository of any other owner is not a PDS EN product, whatever its name
  * @returns {{status: string, reason: string}}
  */
-export function scopeOf(repo, config) {
+export function scopeOf(repo, config, owners) {
   const name = repoName(repo);
+  if (owners && !owners.has(ownerOf(repo))) {
+    return { status: SCOPE.UNKNOWN, reason: `unknown product: the owner ${ownerOf(repo) || '(none)'} is not one of the PDS EN owners (${[...owners].join(', ')})` };
+  }
   if (config.forked.has(name)) {
     return { status: SCOPE.FORKED, reason: 'not a PDS EN product (a forked repository)' };
   }
@@ -120,16 +140,16 @@ export async function loadScopeConfig(env = process.env, { file, now = Date.now,
  */
 export async function loadScope(env = process.env, options = {}) {
   const config = await loadScopeConfig(env, options);
-  return scopeFrom(config);
+  return scopeFrom(config, { owners: options.owners ?? ownersFrom(env) });
 }
 
 /** Wrap a parsed products file. Kept apart from loading so a test can build a scope from a string. */
-export function scopeFrom(config) {
+export function scopeFrom(config, { owners } = {}) {
   return {
-    statusOf: (repo) => scopeOf(repo, config),
+    statusOf: (repo) => scopeOf(repo, config, owners),
     /** Throw unless the repository is a PDS EN product repository. */
     assertWritable(repo) {
-      const { status, reason } = scopeOf(repo, config);
+      const { status, reason } = scopeOf(repo, config, owners);
       if (status !== SCOPE.IN) throw new ScopeError(`${repo}: ${reason}; the swarm never writes there`);
     },
   };

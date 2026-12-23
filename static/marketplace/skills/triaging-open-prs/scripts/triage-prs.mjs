@@ -365,9 +365,17 @@ function summarizeChecks(rollup = []) {
   return { failing, pending };
 }
 
-/** The time of the latest approval, or null when there is none. */
+/** True for a bot or app account (a dependency bot, a GitHub App, Copilot), or when the login is unknown. */
+function isAutomationLogin(login) {
+  return !login || BOT_RE.test(login) || /copilot/i.test(login);
+}
+
+/** The time of the latest approval by a person, or null when there is none. */
 export function latestApprovalTime(latestReviews) {
-  const times = (latestReviews ?? []).filter((r) => r.state === 'APPROVED').map((r) => r.submittedAt);
+  // An approval from an automation account never authorizes a merge: only a person, or the agent review the user directs
+  // (posted under the user's own login), counts.
+  const times = (latestReviews ?? [])
+    .filter((r) => r.state === 'APPROVED' && !isAutomationLogin(r.author?.login)).map((r) => r.submittedAt);
   return times.sort().pop() ?? null;
 }
 
@@ -629,7 +637,9 @@ async function main() {
   const now = Date.now();
   const keepOpen = await loadKeepOpen(args.keepOpenFile);
   // Without the products file there is no way to know which repositories are ours, so the run stops.
-  const scope = await loadScope(process.env, { file: args.productsFile ?? undefined });
+  const scope = await loadScope(process.env, {
+    file: args.productsFile ?? undefined, owners: new Set([args.owner, args.gitlabGroup].map((o) => o.toLowerCase())),
+  });
   const opts = {
     me: args.me, meGitlab: args.meGitlab, staleDays: args.staleDays, now, keepOpen, scope, includeIgnored: args.includeIgnored,
   };

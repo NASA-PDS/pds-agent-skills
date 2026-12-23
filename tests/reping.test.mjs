@@ -111,7 +111,7 @@ describe('#79 the reminder goes through perform, once per idle period', () => {
   const comment = ['--', 'gh', 'pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/reminder.md'];
   const context = (writes, nowMs) => ({
     env: {
-      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+      PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
     },
     runner,
     now: () => nowMs,

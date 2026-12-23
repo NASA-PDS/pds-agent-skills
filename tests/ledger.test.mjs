@@ -18,7 +18,7 @@ const REPO = 'example-org/example-app';
 
 const mergeRecord = () => {
   const rec = classify(githubRecord('approvedClean'), OWN);
-  return { ...rec, verifierVerdict: 'pass', verifierHead: rec.head };
+  return { ...rec, verifierVerdict: 'pass', verifierHead: rec.head, verifierPr: 'example-org/example-app#12' };
 };
 const mergeCommand = { command: 'gh', args: ['pr', 'merge', '12', '--repo', REPO, '--squash'] };
 const commentCommand = { command: 'gh', args: ['pr', 'comment', '12', '--repo', REPO, '--body-file', '/tmp/body.md'] };
@@ -639,7 +639,7 @@ describe('#78 the per-PR lock is never taken from a live run', () => {
 });
 
 describe('#78 a push goes only to the PR branch', () => {
-  const record = { headRef: 'feature/retry-backoff' };
+  const record = { headRef: 'feature/retry-backoff', mine: true };
   const push = (...argv) => assertPushTarget({ command: 'git', args: argv }, record);
 
   it('starts a colon refspec from HEAD only: any other source would push history that is not the PR checkout', () => {
@@ -662,14 +662,17 @@ describe('#78 a push goes only to the PR branch', () => {
     const base = { ...record, repo: REPO, number: 12, head: SHA };
     const pushWith = (extra) => assertPushTarget({ command: 'git', args: ['push', 'origin', 'feature/retry-backoff'] }, { ...base, ...extra });
     assert.doesNotThrow(() => pushWith({ mine: true }));
-    assert.doesNotThrow(() => pushWith({ mine: false, verifierVerdict: 'pass', verifierHead: SHA }));
+    assert.doesNotThrow(() => pushWith({ mine: false, verifierVerdict: 'pass', verifierHead: SHA, verifierPr: `${REPO}#12` }));
     assert.doesNotThrow(() => pushWith({ mine: false, verifierVerdict: 'fix', verifierHead: SHA, verifierPr: `${REPO}#12` }));
     for (const extra of [
-      {}, { verifierVerdict: 'block', verifierHead: SHA }, { verifierVerdict: 'hold', verifierHead: SHA },
+      {}, { verifierVerdict: 'pass', verifierHead: SHA }, { verifierVerdict: 'block', verifierHead: SHA }, { verifierVerdict: 'hold', verifierHead: SHA },
       { verifierVerdict: 'pass' }, { verifierVerdict: 'pass', verifierHead: NEW_SHA }, { verifierVerdict: 'pass', verifierHead: SHA, verifierPr: `${REPO}#13` },
     ]) {
       assert.throws(() => pushWith({ mine: false, ...extra }), WriteShapeError, JSON.stringify(extra));
     }
+    // A record that does not say whose PR it is counts as someone else's, so it needs the verdict too.
+    assert.throws(() => pushWith({ mine: undefined }), WriteShapeError);
+    assert.throws(() => pushWith({ mine: 'yes' }), WriteShapeError);
   });
 
   it('expects origin in the worktree to be the fork for a fork PR, and the PR\'s own repository otherwise', () => {

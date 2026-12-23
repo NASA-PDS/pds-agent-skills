@@ -50,7 +50,7 @@ async function verdictFile() {
 
 function perform(args, { env = {}, runner = async () => 'ok', refresh = async (record) => record } = {}) {
   return run(['perform', ...args], {
-    env: { PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...env },
+    env: { PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...env },
     runner, refresh, now: () => NOW,
   });
 }
@@ -58,7 +58,7 @@ function perform(args, { env = {}, runner = async () => 'ok', refresh = async (r
 async function cli(env, ...args) {
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI, ...args], {
-      env: { PATH: process.env.PATH, PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...env },
+      env: { PATH: process.env.PATH, PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...env },
     });
     return { code: 0, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {

@@ -93,7 +93,7 @@ describe('#74 loading the products file never falls back to allowing everything'
   const cachePath = () => path.join(dir, 'pds-products.yaml');
 
   it('uses a local copy named by PR_SWARM_PRODUCTS_FILE, without the network or a cache', async () => {
-    const loaded = await loadScopeConfig({ PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_STATE_DIR: dir }, { fetchText: noNetwork });
+    const loaded = await loadScopeConfig({ PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', PR_SWARM_STATE_DIR: dir }, { fetchText: noNetwork });
     assert.ok(loaded.mapped.has('example-app'));
     await assert.rejects(stat(cachePath()), { code: 'ENOENT' });
   });
@@ -192,7 +192,7 @@ describe('#74 a write to a repository that is not ours is refused, in a dry run 
   const calls = [];
   const runner = async (invocation) => { calls.push(invocation); return 'ok'; };
   const env = (writes) => ({
-    PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
+    PR_SWARM_STATE_DIR: dir, PR_SWARM_PRODUCTS_FILE: PRODUCTS_FIXTURE, PR_SWARM_OWNERS: 'example-org', ...(writes === undefined ? {} : { PR_SWARM_WRITES: writes }),
   });
   const comment = (repo, ...extra) => ['perform', '--class', 'comment', '--provider', 'github', '--repo', repo, '--number', '12',
     '--kind', 'ping-author', '--sha', SHA, ...extra, '--', 'gh', 'pr', 'comment', '12', '--repo', repo, '--body-file', '/tmp/body.md'];
