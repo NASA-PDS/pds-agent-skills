@@ -54,8 +54,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   Ledger, LedgerError, MergeGuardError, MergeNeedsOptInError, UnknownWriteClassError, WriteShapeError, assertTargetMatches,
-  assertMergeAllowedForAuthor, assertPushRemote, commandTarget, createWriteGate, guardMerge, isResolveThreadInvocation,
-  mergeOthersEnabled, postComment, pushDirectory, resolveThreadId, stateDir, validateVerdict,
+  assertCopilotRequestAllowed, assertMergeAllowedForAuthor, assertPushRemote, commandTarget, createWriteGate, guardMerge, isResolveThreadInvocation,
+  isCopilotRequestInvocation, mergeOthersEnabled, postComment, pushDirectory, resolveThreadId, stateDir, validateVerdict,
 } from './ledger.mjs';
 import { ScopeError, loadScope } from './scope.mjs';
 import { LockLostError, LockTimeoutError } from './file-lock.mjs';
@@ -332,6 +332,17 @@ async function performWrite(options, tail, {
     if (invocation.command === 'git' && /^(-C|push)$/.test(invocation.args[0] ?? '')) {
       assertPushRemote(await remoteUrl(pushDirectory(invocation)), record, gitlabHost);
     }
+  }
+
+  // Asking Copilot to review is recorded under its own kind, once per head, and only for a fork PR that Copilot has not
+  // reviewed at its current head or been asked to review.
+  const asksCopilot = isCopilotRequestInvocation(invocation);
+  if (asksCopilot !== (options.kind === 'copilot-request')) {
+    throw new WriteShapeError('A request for a Copilot review is recorded with --kind copilot-request, and that kind is for nothing else');
+  }
+  if (asksCopilot) {
+    record = await readRecord(options);
+    assertCopilotRequestAllowed(record);
   }
 
   if (options.kind === undefined) {

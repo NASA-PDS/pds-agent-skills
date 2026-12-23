@@ -27,7 +27,7 @@ export class WriteShapeError extends Error {}
 export const WRITE_CLASSES = ['comment', 'update-branch', 'push', 'review', 'approval', 'merge'];
 export const COMMENT_KINDS = [
   'stale-nudge', 'ping-author', 'review', 'approval', 'update-summary', 'icebox-notice', 'hold-notice', 'approval-pending',
-  'thread-reply', 'review-reminder',
+  'thread-reply', 'review-reminder', 'copilot-request',
 ];
 
 // A reminder follows the swarm's own request to an author: a Request changes review, or a ping about failing checks
@@ -332,6 +332,9 @@ const CLASS_COMMANDS = {
   merge: [['gh', 'pr', 'merge']],
 };
 const REVIEW_API_PATH_RE = /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/(reviews|comments)(\/\d+\/replies)?$/;
+// The one other `gh api` write: asking Copilot to review a pull request (see assertCopilotRequestCall).
+const COPILOT_REQUEST_PATH_RE = /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/requested_reviewers$/;
+export const COPILOT_REVIEWER_FIELD = 'reviewers[]=copilot-pull-request-reviewer[bot]';
 // Options and refspecs that overwrite or delete remote refs: --force*, --delete, --prune, --mirror,
 // a `+src:dst` forced refspec, and a `:dst` refspec with an empty source (which deletes dst).
 const FORCEFUL_PUSH_ARG_RE = /^(-f|--force.*|--delete|-d|--prune|--mirror|\+.*|:.*)$/;
@@ -464,12 +467,53 @@ function assertReviewApiCall(argv) {
     return;
   }
   const { positional, methods } = parseGhApi(argv);
+  if (positional.length === 1 && COPILOT_REQUEST_PATH_RE.test(positional[0])) {
+    assertCopilotRequestCall(argv);
+    return;
+  }
   if (positional.length !== 1 || !REVIEW_API_PATH_RE.test(positional[0])) {
     throw new WriteShapeError('gh api may only post to a pull request review or review comment, and names exactly one endpoint');
   }
   // `gh api` reads (GET) unless told otherwise, so the POST must be explicit: a call with no method is a read.
   if (methods.length === 0 || methods.some((m) => String(m).toUpperCase() !== 'POST')) {
     throw new WriteShapeError('gh api may only POST to a pull request review, with an explicit --method POST');
+  }
+}
+
+/**
+ * True when the command asks Copilot to review a pull request: a `gh api` call to a pull request's
+ * `requested_reviewers` endpoint. Such a call is recorded under the ledger kind `copilot-request`, once per head commit.
+ */
+export function isCopilotRequestInvocation(invocation) {
+  const argv = [invocation.command, ...(invocation.args ?? [])];
+  return startsWith(argv, ['gh', 'api']) && argv.slice(2).some((a) => COPILOT_REQUEST_PATH_RE.test(a));
+}
+
+/**
+ * The Copilot request is exactly `gh api --method POST repos/<repo>/pulls/<n>/requested_reviewers
+ * -f 'reviewers[]=copilot-pull-request-reviewer[bot]'`: one endpoint, an explicit POST, and that one reviewer. Any other
+ * reviewer, a second field, or any other option is rejected, so the call can ask for nothing but Copilot's review.
+ */
+function assertCopilotRequestCall(argv) {
+  const rest = argv.slice(2);
+  const method = rest.filter((a, i) => (a === '--method' || a === '-X') && rest[i + 1] === 'POST').length;
+  const field = rest.filter((a, i) => (a === '-f' || a === '--raw-field') && rest[i + 1] === COPILOT_REVIEWER_FIELD).length;
+  const endpoint = rest.filter((a) => COPILOT_REQUEST_PATH_RE.test(a)).length;
+  if (rest.length !== 5 || method !== 1 || field !== 1 || endpoint !== 1) {
+    throw new WriteShapeError(`A review request may only be: gh api --method POST <repos/OWNER/REPO/pulls/N/requested_reviewers> -f '${COPILOT_REVIEWER_FIELD}', with no other argument or reviewer`);
+  }
+}
+
+/**
+ * Throw unless a Copilot review may be requested for this PR now: it is a contributor's fork on GitHub, and Copilot
+ * has neither reviewed its current head nor been requested already. The triage record carries both facts.
+ */
+export function assertCopilotRequestAllowed(record) {
+  if (record.provider !== 'github' || !isForkPr(record)) {
+    throw new WriteShapeError("Copilot is requested only for a contributor's fork PR on GitHub");
+  }
+  if (record.copilotReviewedHead === true || record.copilotRequested === true) {
+    throw new WriteShapeError('Copilot has already reviewed the current head or is already requested');
   }
 }
 
@@ -529,12 +573,18 @@ export function parseRemoteUrl(url) {
 export function assertPushRemote(remoteUrl, record, gitlabHost) {
   const remote = parseRemoteUrl(remoteUrl);
   const expectedHost = record.provider === 'gitlab' ? gitlabHost?.toLowerCase() : 'github.com';
-  // The branch lives in the PR's own repository, or in the author's fork for a cross-repository PR.
-  const expectedRepo = String(record.headRepo ?? record.repo).toLowerCase();
+  // The swarm pushes only to a branch in the PR's own repository (a fork is never pushed to).
+  const expectedRepo = String(record.repo).toLowerCase();
   if (!remote || !expectedHost || remote.host !== expectedHost || remote.repo !== expectedRepo) {
     const where = remote ? `${remote.host}/${remote.repo}` : 'an unreadable remote';
     throw new WriteShapeError(`origin in the worktree is ${where}, not ${expectedHost ?? 'a known host'}/${expectedRepo}`);
   }
+}
+
+/** True when the PR's branch is in another repository than the PR's own: a contributor's fork. */
+export function isForkPr(record) {
+  return record.isCrossRepository === true
+    || (typeof record.headRepo === 'string' && typeof record.repo === 'string' && record.headRepo.toLowerCase() !== record.repo.toLowerCase());
 }
 
 /**
@@ -569,10 +619,9 @@ export function assertPushTarget(invocation, record) {
   const branch = record?.headRef;
   if (!branch) throw new WriteShapeError('A push needs the PR record (--record-file), so its target can be checked against the PR branch');
   if (PROTECTED_BRANCH_RE.test(branch)) throw new WriteShapeError(`A push never targets the protected branch ${branch}`);
-  // A branch in the PR's own repository can be pushed by anyone with write access to it. A fork's branch only when
-  // the author allowed maintainer edits.
-  if (record.isCrossRepository === true && record.maintainerCanModify !== true) {
-    throw new WriteShapeError("This PR's branch is in a fork whose author did not allow maintainer edits, so it cannot be pushed to");
+  // A contributor's fork is left strictly alone: the swarm comments and reviews, and the author makes the fixes.
+  if (isForkPr(record)) {
+    throw new WriteShapeError("This PR's branch is in a fork, which the swarm never pushes to: it is left to the author");
   }
   // Unknown ownership counts as someone else's PR, as it does for a merge.
   if (record.mine !== true) assertPushIsVerified(record);
@@ -629,7 +678,7 @@ export function commandTarget(argv) {
   // For `gh api` the target is the endpoint itself, never another argument that happens to look like one.
   if (startsWith(argv, ['gh', 'api'])) {
     const endpoint = parseGhApi(argv).positional[0];
-    if (endpoint === undefined || !REVIEW_API_PATH_RE.test(endpoint)) return null;
+    if (endpoint === undefined || !(REVIEW_API_PATH_RE.test(endpoint) || COPILOT_REQUEST_PATH_RE.test(endpoint))) return null;
     const [, repo, number] = endpoint.match(/^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)/);
     return { repo, number: Number(number) };
   }

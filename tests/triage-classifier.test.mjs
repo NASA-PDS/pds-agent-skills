@@ -417,11 +417,11 @@ describe('#74 where a PR\'s branch lives', () => {
 
   it('is the author\'s fork for a cross-repository PR', () => {
     const rec = githubRecordPatched('approvedClean', {
-      isCrossRepository: true, maintainerCanModify: true, headRepositoryOwner: { login: 'contributor' }, headRepository: { name: 'example-app' },
+      isCrossRepository: true, headRepositoryOwner: { login: 'contributor' }, headRepository: { name: 'example-app' },
     });
     assert.equal(rec.isCrossRepository, true);
     assert.equal(rec.headRepo, 'contributor/example-app');
-    assert.equal(rec.maintainerCanModify, true);
+    assert.equal(rec.maintainerCanModify, undefined, 'the swarm never pushes to a fork, so it does not track maintainer edits');
   });
 });
 

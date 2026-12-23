@@ -326,7 +326,7 @@ export async function fetchIceboxIssues(prRepo, closingRefs = [], api = undefine
 /** Load one GitHub PR and normalize it; used by triage and by `perform` to re-check a PR before a merge. */
 export async function loadGithub(repo, number) {
   const fields = 'number,title,author,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,'
-    + 'reviewDecision,latestReviews,reviewRequests,maintainerCanModify,isCrossRepository,headRepository,headRepositoryOwner,'
+    + 'reviewDecision,latestReviews,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner,'
     + 'commits,statusCheckRollup,'
     + 'closingIssuesReferences,body,url,createdAt,updatedAt';
   const view = () => cli('gh', ['pr', 'view', String(number), '--repo', repo, '--json', fields]);
@@ -365,6 +365,11 @@ function summarizeChecks(rollup = []) {
   return { failing, pending };
 }
 
+/** True for the Copilot reviewer account (`copilot-pull-request-reviewer`) or Copilot as a requested reviewer. */
+function isCopilotLogin(login) {
+  return /copilot/i.test(login ?? '');
+}
+
 /** True for a bot or app account (a dependency bot, a GitHub App, Copilot), or when the login is unknown. */
 function isAutomationLogin(login) {
   return !login || BOT_RE.test(login) || /copilot/i.test(login);
@@ -399,6 +404,9 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
   const staleApproval = changedAfterApproval.length > 0;
   // An approved PR whose approval has no usable time cannot be compared with its commits, so nothing proves the
   // approval is current. That is "unverifiable", never "current".
+  const headCommit = (pr.commits ?? []).find((c) => c.oid === pr.headRefOid) ?? (pr.commits ?? []).at(-1);
+  const copilotReviewedAt = reviews.filter((r) => isCopilotLogin(r.author?.login)).map((r) => r.submittedAt).sort().pop();
+  const copilotReviewedHead = Boolean(copilotReviewedAt && headCommit?.committedDate && copilotReviewedAt >= headCommit.committedDate);
   const approvalTimeUsable = approvedAt !== null && Number.isFinite(Date.parse(approvedAt));
   return {
     provider: 'github', repo, number: pr.number, title: pr.title, url: pr.url,
@@ -422,10 +430,12 @@ export function normalizeGithub(repo, pr, verifiedBaseMerges = new Set(), unreso
     outsideContributor: pr.authorAssociation ? !['MEMBER', 'OWNER'].includes(pr.authorAssociation) : false,
     // A first PR to the repository: the swarm leaves the follow-up (reminders included) to the maintainers.
     firstTimeContributor: ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'].includes(pr.authorAssociation),
-    // Whether a maintainer may push to the PR's branch. It matters for a fork's branch: `pr-update` pushes there only
-    // when it is true. A branch in the PR's own repository is pushable by anyone with write access to it.
-    maintainerCanModify: Boolean(pr.maintainerCanModify),
+    // A contributor's fork: the swarm comments and reviews there, and never pushes to its branch.
     isCrossRepository: Boolean(pr.isCrossRepository),
+    // Whether Copilot reviewed the current head (its latest review is not older than the head commit), and whether it
+    // is already a requested reviewer. For a fork PR in the review route, neither means the swarm requests Copilot.
+    copilotReviewedHead,
+    copilotRequested: (pr.reviewRequests ?? []).some((r) => isCopilotLogin(r.login ?? r.slug ?? r.name)),
     // The repository that holds the PR's branch: the fork for a cross-repository PR, otherwise the PR's own repository.
     headRepo: pr.isCrossRepository && pr.headRepositoryOwner?.login && pr.headRepository?.name
       ? `${pr.headRepositoryOwner.login}/${pr.headRepository.name}` : repo,
@@ -489,6 +499,7 @@ export function normalizeGitlab(mr, detail, approvals) {
     hasLinkedIssue: /(fixes|closes|resolves|refs)\s+\S*#\d+/i.test(`${mr.title} ${mr.description ?? ''}`),
     iceboxIssues: [], requestedReviewers: (detail.reviewers ?? []).map((r) => r.username).filter(Boolean),
     outsideContributor: false, firstTimeContributor: false,
+    isCrossRepository: false, copilotReviewedHead: false, copilotRequested: false,
   };
 }
 
@@ -627,7 +638,10 @@ export function classify(rec, {
     ? decision('skip', placement.reason)
     : decide(rec, { mine, stale, idleDays, staleDays, keepOpen: onKeepOpenList });
   const scoped = placement === null ? {} : { scope: placement.status, writesAllowed: !outOfScope };
-  return { ...rec, ...scoped, mine, idleDays, ageDays, stale, route, reasons };
+  // A fork PR waiting for review gets a request for Copilot when Copilot has not reviewed its head or been asked.
+  const copilotRequestNeeded = rec.provider === 'github' && rec.isCrossRepository === true && route === 'review'
+    && rec.copilotReviewedHead !== true && rec.copilotRequested !== true;
+  return { ...rec, ...scoped, mine, idleDays, ageDays, stale, route, reasons, copilotRequestNeeded };
 }
 
 // ------------------------------------------------------------------ main

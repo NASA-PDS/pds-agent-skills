@@ -650,12 +650,16 @@ describe('#78 a push goes only to the PR branch', () => {
     }
   });
 
-  it('pushes a fork branch only when the author allowed maintainer edits, and a same-repository branch always', () => {
+  it('never pushes to a fork, whatever the author allowed, and still pushes a same-repository branch', () => {
     const pushWith = (extra) => assertPushTarget({ command: 'git', args: ['push', 'origin', 'feature/retry-backoff'] }, { ...record, ...extra });
-    assert.doesNotThrow(() => pushWith({ isCrossRepository: false, maintainerCanModify: false }));
-    assert.doesNotThrow(() => pushWith({ isCrossRepository: true, maintainerCanModify: true }));
-    assert.throws(() => pushWith({ isCrossRepository: true, maintainerCanModify: false }), /did not allow maintainer edits/);
-    assert.throws(() => pushWith({ isCrossRepository: true }), /did not allow maintainer edits/);
+    assert.doesNotThrow(() => pushWith({ isCrossRepository: false }));
+    assert.doesNotThrow(() => pushWith({ isCrossRepository: false, repo: REPO, headRepo: REPO }));
+    for (const fork of [
+      { isCrossRepository: true }, { isCrossRepository: true, maintainerCanModify: true },
+      { repo: REPO, headRepo: 'contributor/example-app', maintainerCanModify: true },
+    ]) {
+      assert.throws(() => pushWith(fork), /fork, which the swarm never pushes to/, JSON.stringify(fork));
+    }
   });
 
   it('needs a verifier pass or fix for the current head to push to someone else\'s PR, and none for the user\'s own', () => {
@@ -675,10 +679,9 @@ describe('#78 a push goes only to the PR branch', () => {
     assert.throws(() => pushWith({ mine: 'yes' }), WriteShapeError);
   });
 
-  it('expects origin in the worktree to be the fork for a fork PR, and the PR\'s own repository otherwise', () => {
+  it('expects origin in the worktree to be the PR\'s own repository, never a fork', () => {
     const fork = { provider: 'github', repo: REPO, headRepo: 'contributor/example-app' };
-    assert.doesNotThrow(() => assertPushRemote('git@github.com:contributor/example-app.git', fork));
-    assert.throws(() => assertPushRemote(`git@github.com:${REPO}.git`, fork), /not github.com\/contributor\/example-app/);
+    assert.throws(() => assertPushRemote('git@github.com:contributor/example-app.git', fork), WriteShapeError);
     const same = { provider: 'github', repo: REPO, headRepo: REPO };
     assert.doesNotThrow(() => assertPushRemote(`git@github.com:${REPO}.git`, same));
     assert.throws(() => assertPushRemote('git@github.com:contributor/example-app.git', same), WriteShapeError);

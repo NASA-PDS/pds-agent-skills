@@ -81,7 +81,7 @@ A repository counts only under an owner the swarm serves: `nasa-pds`, or the own
 | `skip` | Draft that is not stale, approved but not mergeable yet, approved with checks still running, or a repository that is not a PDS EN product (see Scope) | Reported only |
 | `error` | The PR could not be loaded | Reported; the run continues |
 
-Every record also carries `idleDays`, `ageDays`, `stale`, `mine`, the `reasons` behind the route, and what the agents need to act on it: `requestedReviewers` (the reviews still requested, as logins or team slugs), `unresolvedThreadCount` and `unresolvedThreadAuthors`, `iceboxIssues`, and `outsideContributor` (the author is not a member or owner of the organization). Non-draft PRs that are stale keep their route and appear in the stalest list.
+Every record also carries `idleDays`, `ageDays`, `stale`, `mine`, the `reasons` behind the route, and what the agents need to act on it: `requestedReviewers` (the reviews still requested, as logins or team slugs), `unresolvedThreadCount` and `unresolvedThreadAuthors`, `iceboxIssues`, `outsideContributor` (the author is not a member or owner of the organization), `isCrossRepository` (the branch is in a contributor's fork), `copilotReviewedHead` and `copilotRequested` (Copilot's latest review is not older than the head commit; Copilot is a requested reviewer), and `copilotRequestNeeded` (a fork PR in the `review` route with neither). Non-draft PRs that are stale keep their route and appear in the stalest list.
 
 Routing order: repository not in scope, draft, release PR, icebox issue, merge conflict, failing checks, unresolved conversations or changes requested, behind base, approved, then review.
 
@@ -135,18 +135,24 @@ A PR is held, not rejected, when something outside it has to change first.
 
 ## Outside contributors
 
-An author whose association with the organization is not member or owner is an outside contributor (`outsideContributor` in the record). When such a PR lacks tests, the swarm asks the author to add them in its Request changes review (E7). `pr-update` never writes tests for an outside contributor's PR; it pushes to their branch only under the rules in "Pushing to someone else's PR".
+An author whose association with the organization is not member or owner is an outside contributor (`outsideContributor` in the record). When such a PR lacks tests, the swarm asks the author to add them in its Request changes review (E7). `pr-update` never writes tests for an outside contributor's PR; it pushes to their branch only under the rules in "Pushing to someone else's PR", and never to a fork.
 
 ## Pushing to someone else's PR
 
 `pr-update` pushes to the user's own PRs, and to someone else's PR when every one of these holds:
 
-1. The repository is a PDS EN product (see Scope). Other nodes' repositories, forks, and unknown products are never pushed to.
+1. The repository is a PDS EN product (see Scope). Other nodes' repositories, forked repositories, and unknown products are never pushed to.
 2. The change is small (documentation, wording, title, template sections, typos, an issue link, formatting, a few lines) or directly answers a Copilot or other reviewer comment on that PR.
 3. The agent is confident: the verifier verdict is `pass`, or `fix` with only fix-level findings, for the PR's current head; `pr-team-manager` signed off on the change; and the repository's own tests pass in the worktree. A `block` or `hold` verdict never allows a push.
-4. The branch is pushable. A branch in the PR's own repository is, because maintainers have write access there (GitHub reports `maintainerCanModify` as false for such a branch, and that does not matter). A fork's branch is pushable only when the author allowed maintainer edits.
+4. The branch is in the PR's own repository, where maintainers have write access. A PR from a contributor's fork is never pushed to (see Contributor forks).
 
-`perform --class push` enforces what the code can check: the scope, a verifier verdict of `pass` or `fix` that names this PR and its current head (given with `--verdict-file`; the user's own PRs need none), the fork rule, a refspec that starts from `HEAD`, and the push going only to the PR's own branch with no force. The `origin` of the worktree must be the repository that holds the branch: the PR's repository, or the author's fork (`headRepo` in the record) for a cross-repository PR. The size of the change and the manager's sign-off are judgments recorded in `pr-update`'s report. Nothing here pushes unless the user listed `push` in `PR_SWARM_WRITES`.
+`perform --class push` enforces what the code can check: the scope, a verifier verdict of `pass` or `fix` that names this PR and its current head (given with `--verdict-file`; the user's own PRs need none), a branch in the PR's own repository (a fork PR is refused), a refspec that starts from `HEAD`, and the push going only to the PR's own branch with no force. The `origin` of the worktree must be the PR's repository. The size of the change and the manager's sign-off are judgments recorded in `pr-update`'s report. Nothing here pushes unless the user listed `push` in `PR_SWARM_WRITES`.
+
+## Contributor forks
+
+A PR whose branch is in a contributor's fork (`isCrossRepository` in the record) is left strictly alone. The swarm never commits or pushes to it, whatever the author allowed, and `perform --class push` refuses it. The swarm only comments and reviews it (Request changes, or approve when certain, by the rules above) and asks the author to make the fixes, tests included; `pr-update` reports "left to the author (fork)".
+
+The swarm also asks Copilot to review a fork PR when the record says `copilotRequestNeeded`: the PR is in the `review` route, Copilot has not reviewed its current head (`copilotReviewedHead`), and Copilot is not already a requested reviewer (`copilotRequested`). It is one write, once per head commit: `ledger-cli.mjs perform --class review --kind copilot-request --sha "$HEAD_SHA"` with the PR locator and `--record-file`, then `-- gh api --method POST repos/$REPO/pulls/$PR_NUMBER/requested_reviewers -f 'reviewers[]=copilot-pull-request-reviewer[bot]'`. `perform` accepts exactly that command for the `review` class: any other reviewer, endpoint, field, or option is rejected. It also refuses the request unless the record is a GitHub fork PR that Copilot has neither reviewed at its current head nor been asked to review, and the kind `copilot-request` is for no other command. Like every write, it is a dry run unless `review` is listed in `PR_SWARM_WRITES`.
 
 ## Review and update loop
 
@@ -207,7 +213,7 @@ State is kept per PR in a JSON file under `$PR_SWARM_STATE_DIR` (default `$HOME/
 }
 ```
 
-Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `update-summary`, `icebox-notice`, `hold-notice`, `approval-pending`, `thread-reply`, `review-reminder`. Every agent reads the ledger before it posts and writes it after. A comment of the same `kind` for the same commit is never posted twice, except a `stale-nudge`, which is keyed on the PR's last activity, and a `review-reminder`, which is due only after an idle period (see Reminders and `perform`). `roundTrips` counts completed review and update cycles. `lastSeenSha` moves on every triage run; `lastReviewedSha` moves only when a review of that commit is complete (`record-review`), so the reviewer's "changes since the last review" is never cut short by a triage run.
+Comment `kind` values: `stale-nudge`, `ping-author`, `review`, `approval`, `update-summary`, `icebox-notice`, `hold-notice`, `approval-pending`, `thread-reply`, `review-reminder`, `copilot-request`. Every agent reads the ledger before it posts and writes it after. A comment of the same `kind` for the same commit is never posted twice, except a `stale-nudge`, which is keyed on the PR's last activity, and a `review-reminder`, which is due only after an idle period (see Reminders and `perform`). `roundTrips` counts completed review and update cycles. `lastSeenSha` moves on every triage run; `lastReviewedSha` moves only when a review of that commit is complete (`record-review`), so the reviewer's "changes since the last review" is never cut short by a triage run.
 
 `scripts/ledger.mjs` implements this ledger and the write gate as a tested Node module: `Ledger` (load, save, `shouldPost`, `shouldNudge`, `recordComment`), `createWriteGate` (a write class that is not enabled is a dry run and never reaches the runner), `postComment` (post once per kind and commit), and `guardMerge` (rejects `--admin` and any PR that is not a GitHub, non-release, non-infrastructure PR routed to `merge`).
 
